@@ -72,6 +72,10 @@ struct Layout {
     rows: Vec<Row>,
     merges: Vec<LayoutMerge>,
     areas: Vec<Area>,
+    #[serde(skip)]
+    malformed_areas: usize,
+    #[serde(skip)]
+    unresolved_drawing_names: BTreeMap<u32, Vec<String>>,
     languages: Vec<String>,
     drawing_count: usize,
     picture_count: usize,
@@ -471,6 +475,19 @@ fn read_line(node: Node<'_, '_>) -> Line {
     }
 }
 
+fn read_areas(root: Node<'_, '_>) -> (Vec<Area>, usize) {
+    let mut areas = Vec::new();
+    let mut malformed_areas = 0;
+    for item in children(root, SPREADSHEET, "namedItem") {
+        if let Some(a) = area(item) {
+            areas.push(a);
+        } else if children(item, SPREADSHEET, "area").next().is_some() {
+            malformed_areas += 1;
+        }
+    }
+    (areas, malformed_areas)
+}
+
 fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError> {
     let source = std::str::from_utf8(bytes).map_err(|_| EditError::InvalidXml)?;
     let doc = spreadsheet_xml(source)?;
@@ -492,9 +509,7 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
         row_count = row_count.max(merge.end_row.checked_add(1).ok_or_else(too_large)?);
         column_count = column_count.max(merge.end_column.checked_add(1).ok_or_else(too_large)?);
     }
-    let areas: Vec<_> = children(root, SPREADSHEET, "namedItem")
-        .filter_map(area)
-        .collect();
+    let (areas, malformed_areas) = read_areas(root);
     for area in &areas {
         if let Ok(row) = u32::try_from(area.end_row) {
             row_count = row_count.max(row.checked_add(1).ok_or_else(too_large)?);
@@ -504,7 +519,7 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
         }
     }
     let mut drawing_text_budget = 128 * 1024;
-    let drawings = drawings::drawings(root, &mut drawing_text_budget);
+    let (drawings, unresolved_drawing_names) = drawings::drawings(root, &mut drawing_text_budget);
     for drawing in &drawings {
         row_count = row_count.max(
             drawing
@@ -563,6 +578,8 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
         rows,
         merges,
         areas,
+        malformed_areas,
+        unresolved_drawing_names,
         languages: languages.into_iter().collect(),
         drawing_count: children(root, SPREADSHEET, "drawing").count(),
         picture_count: children(root, SPREADSHEET, "picture").count(),

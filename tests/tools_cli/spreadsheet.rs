@@ -716,3 +716,45 @@ fn spreadsheet_references_tools_match_bsl_syntax_without_writing_source() {
     assert_eq!(fs::read(&body).unwrap(), original);
     assert_eq!(fs::read_to_string(&module).unwrap(), source);
 }
+
+#[test]
+fn spreadsheet_diagnostics_tools_report_exact_cells_without_writing() {
+    let (dir, body) = fixture();
+    let root = &dir.0;
+    let normal = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"overview"}),
+        true,
+    );
+    assert!(normal["result"]["diagnosticItemSchema"].is_object());
+    let normal_snapshot = normal["result"]["snapshot"].clone();
+    let valid = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"diagnostics","snapshot":normal_snapshot}),
+        true,
+    );
+    assert_eq!(valid["result"]["errors"], 0);
+    assert_eq!(valid["result"]["projectionOnly"], true);
+    let broken = BODY.replacen("<f>1</f>", "<f>999</f>", 1);
+    fs::write(&body, &broken).unwrap();
+    let stale =
+        json!({"schemaVersion":1,"objectId":ID,"view":"diagnostics","snapshot":normal_snapshot});
+    read(root, stale, false);
+    let result = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"diagnostics"}),
+        true,
+    );
+    let diagnostics = &result["result"];
+    assert_eq!(diagnostics["errors"], 1, "{diagnostics}");
+    assert_eq!(diagnostics["items"][0]["code"], "missingFormat");
+    assert_eq!(diagnostics["items"][0]["location"]["row"], 0);
+    assert_eq!(diagnostics["items"][0]["location"]["column"], 0);
+    assert_eq!(diagnostics["items"][0]["subject"]["format"], 999);
+    assert_eq!(fs::read_to_string(&body).unwrap(), broken);
+    read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"diagnostics","query":"not allowed"}),
+        false,
+    );
+}

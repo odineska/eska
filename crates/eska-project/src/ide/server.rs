@@ -215,6 +215,9 @@ impl Server {
     }
 
     fn spreadsheet_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 154 {
+            capabilities["spreadsheetDiagnostics"] = json!(true);
+        }
         if self.client_minor >= 153 {
             capabilities["spreadsheetReferences"] = json!(true);
         }

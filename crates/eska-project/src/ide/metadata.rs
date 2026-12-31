@@ -70,6 +70,7 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetCells"
             | "metadata/spreadsheetLayout"
             | "metadata/spreadsheetReferences"
+            | "metadata/spreadsheetDiagnostics"
             | "metadata/spreadsheetDrawingsPreview"
             | "metadata/spreadsheetDrawingsApply"
             | "metadata/spreadsheetRegionsPreview"
@@ -409,18 +410,27 @@ fn has_writable_field(method: &str) -> bool {
     )
 }
 
-fn required_minor(method: &str, args: &Value) -> u32 {
+fn spreadsheet_minor(method: &str) -> Option<u32> {
     match method {
-        "metadata/spreadsheetReferences" => 153,
-        "metadata/spreadsheetDrawingsPreview" | "metadata/spreadsheetDrawingsApply" => 152,
-        "metadata/spreadsheetRegionsPreview" | "metadata/spreadsheetRegionsApply" => 151,
-        "metadata/spreadsheetGeometryPreview" | "metadata/spreadsheetGeometryApply" => 150,
-        "metadata/spreadsheetStylesPreview" | "metadata/spreadsheetStylesApply" => 149,
-        "metadata/spreadsheetInsertPreview" | "metadata/spreadsheetInsertApply" => 148,
-        "metadata/spreadsheetCreatePreview" | "metadata/spreadsheetCreateApply" => 147,
-        "metadata/spreadsheetFormatPreview" | "metadata/spreadsheetFormatApply" => 146,
-        "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => 145,
-        "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => 144,
+        "metadata/spreadsheetDiagnostics" => Some(154),
+        "metadata/spreadsheetReferences" => Some(153),
+        "metadata/spreadsheetDrawingsPreview" | "metadata/spreadsheetDrawingsApply" => Some(152),
+        "metadata/spreadsheetRegionsPreview" | "metadata/spreadsheetRegionsApply" => Some(151),
+        "metadata/spreadsheetGeometryPreview" | "metadata/spreadsheetGeometryApply" => Some(150),
+        "metadata/spreadsheetStylesPreview" | "metadata/spreadsheetStylesApply" => Some(149),
+        "metadata/spreadsheetInsertPreview" | "metadata/spreadsheetInsertApply" => Some(148),
+        "metadata/spreadsheetCreatePreview" | "metadata/spreadsheetCreateApply" => Some(147),
+        "metadata/spreadsheetFormatPreview" | "metadata/spreadsheetFormatApply" => Some(146),
+        "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => Some(145),
+        "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => Some(144),
+        _ => None,
+    }
+}
+fn required_minor(method: &str, args: &Value) -> u32 {
+    if let Some(minor) = spreadsheet_minor(method) {
+        return minor;
+    }
+    match method {
         "metadata/documentFormWizard" => 114,
         "metadata/styleFontHeightOverride"
         | "metadata/styleFontHeightOverridePreview"
@@ -915,6 +925,37 @@ fn constrain_schema(result: &mut Value, method: &str, minor: u32, writable: bool
     }
 }
 
+fn spreadsheet_read_request(
+    project: &mut ProjectSession,
+    method: &str,
+    args: &Value,
+    access: (u32, bool),
+) -> Option<Result<Value, Value>> {
+    let result = match method {
+        "metadata/spreadsheetReferences" | "metadata/spreadsheetDiagnostics" => {
+            spreadsheet_inspection_page(project, args, method == "metadata/spreadsheetReferences")
+        }
+        "metadata/spreadsheetPictures"
+        | "metadata/externalSpreadsheetPictures"
+        | "metadata/spreadsheetLayout"
+        | "metadata/externalSpreadsheetLayout" => {
+            spreadsheet_projection(project, method, args, access)
+        }
+        "metadata/spreadsheetCells" | "metadata/externalSpreadsheetCells" => {
+            spreadsheet_cells(project, args, method == "metadata/externalSpreadsheetCells")
+        }
+        "metadata/spreadsheetCell" | "metadata/externalSpreadsheetCell" => spreadsheet_cell(
+            project,
+            args,
+            true,
+            false,
+            method == "metadata/externalSpreadsheetCell",
+        ),
+        _ => return None,
+    };
+    Some(result)
+}
+
 /// Recovery refresh skips stale-generation checks only for the exact root node.
 fn metadata_request(
     labels: &dto::Labels,
@@ -926,18 +967,10 @@ fn metadata_request(
     events: &mut Vec<Value>,
 ) -> Result<Value, Value> {
     check_metadata_request(project, state, method, args)?;
+    if let Some(result) = spreadsheet_read_request(project, method, args, (minor, writable)) {
+        return result;
+    }
     match method {
-        "metadata/spreadsheetReferences" => spreadsheet_references(project, args),
-        "metadata/spreadsheetPictures"
-        | "metadata/externalSpreadsheetPictures"
-        | "metadata/spreadsheetLayout"
-        | "metadata/externalSpreadsheetLayout" => {
-            spreadsheet_projection(project, method, args, (minor, writable))
-        }
-        "metadata/spreadsheetCells" => spreadsheet_cells(project, args, false),
-        "metadata/externalSpreadsheetCells" => spreadsheet_cells(project, args, true),
-        "metadata/spreadsheetCell" => spreadsheet_cell(project, args, true, false, false),
-        "metadata/externalSpreadsheetCell" => spreadsheet_cell(project, args, true, false, true),
         "metadata/spreadsheetCellPreview" => spreadsheet_cell(project, args, false, false, false),
         "metadata/externalSpreadsheetCellPreview" => {
             spreadsheet_cell(project, args, false, false, true)
@@ -2119,23 +2152,38 @@ pub fn spreadsheet_regions(
 }
 
 /// Shared RPC and CLI reviewed native picture and parameter drawing authoring.
-fn spreadsheet_references(project: &ProjectSession, args: &Value) -> Result<Value, Value> {
+fn spreadsheet_inspection_page(
+    project: &ProjectSession,
+    args: &Value,
+    references: bool,
+) -> Result<Value, Value> {
     use eska_project_core::project::{
         ProjectType,
         metadata_workspace::{InspectionView, SpreadsheetInspectionQuery},
     };
     let id = params::decode(&args["objectId"])?;
     let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
-    let query: String = params::decode(&args["query"])?;
+    let query = if references {
+        Some(params::decode(&args["query"])?)
+    } else {
+        if args.get("query").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
     let offset = args.get("offset").map(params::decode).transpose()?;
     let limit = args.get("limit").map(params::decode).transpose()?;
     let request = SpreadsheetInspectionQuery {
-        view: InspectionView::References,
+        view: if references {
+            InspectionView::References
+        } else {
+            InspectionView::Diagnostics
+        },
         snapshot: Some(snapshot.to_owned()),
         offset,
         limit,
         range: None,
-        query: Some(query),
+        query,
     };
     let external = matches!(
         project.project().configuration().project_type(),

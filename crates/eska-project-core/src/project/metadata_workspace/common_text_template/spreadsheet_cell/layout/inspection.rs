@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+mod diagnostics;
 mod references;
 mod schema;
 pub use schema::{
@@ -35,6 +36,7 @@ pub enum InspectionView {
     Lines,
     Pictures,
     References,
+    Diagnostics,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -394,7 +396,9 @@ fn page(layout: &Layout, request: &SpreadsheetInspectionQuery) -> Result<Value, 
                 page.add(|| json!(picture));
             }
         }
-        InspectionView::Overview | InspectionView::References => return Err(invalid_query()),
+        InspectionView::Overview | InspectionView::References | InspectionView::Diagnostics => {
+            return Err(invalid_query());
+        }
     }
     Ok(page.finish(layout))
 }
@@ -429,13 +433,14 @@ impl ProjectSession {
         {
             return Err(EditError::Conflict.into());
         }
-        let mut content = if matches!(request.view, InspectionView::References) {
-            references::read(self, id, &layout, request)?
-        } else {
-            page(&layout, request)?
+        let mut content = match request.view {
+            InspectionView::References => references::read(self, id, &layout, request)?,
+            InspectionView::Diagnostics => diagnostics::read(&layout, request),
+            _ => page(&layout, request)?,
         };
         if matches!(request.view, InspectionView::Overview) {
             content["referenceItemSchema"] = schema::reference_item_schema();
+            content["diagnosticItemSchema"] = schema::diagnostic_item_schema();
             content["requestSchemas"] = if writable {
                 json!({"preview":spreadsheet_full_schema(false,format_writable,insert_writable,style_writable,geometry_writable,regions_writable,drawings_writable), "apply":spreadsheet_full_schema(true,format_writable,insert_writable,style_writable,geometry_writable,regions_writable,drawings_writable)})
             } else {

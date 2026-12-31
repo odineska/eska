@@ -1454,3 +1454,45 @@ fn spreadsheet_references_rpc_negotiates_153_and_works_read_only() {
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_diagnostics_rpc_negotiates_154_and_read_only_location() {
+    for minor in [153, 154] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("diagnostics");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, None, "2.20");
+        let broken = concat!(
+            "<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\">",
+            "<columns><size>8</size></columns><rowsItem><index>2</index><row><c><i>3</i><c><f>999</f></c></c></row></rowsItem>",
+            "<templateMode>true</templateMode><height>10</height><vgRows>10</vgRows><format><width>72</width></format></document>"
+        );
+        fs::write(&payload, broken).unwrap();
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"diagnostics-test","version":"1"},"allowPropertyEdits":false}));
+        assert_eq!(
+            hello["capabilities"]["spreadsheetDiagnostics"] == true,
+            minor >= 154
+        );
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"common-template:Sheet"});
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        args["snapshot"] = layout["snapshot"].clone();
+        let response = client.response("metadata/spreadsheetDiagnostics", &args);
+        if minor == 154 {
+            let result = &response["result"];
+            assert_eq!(result["errors"], 1);
+            assert_eq!(
+                result["items"][0]["location"],
+                json!({"row":2,"column":3,"columnsId":null})
+            );
+            args["snapshot"] = json!(snapshot_bytes(b"wrong"));
+            assert!(client.response("metadata/spreadsheetDiagnostics", &args)["error"].is_object());
+        } else {
+            assert!(response["error"].is_object());
+        }
+        assert_eq!(fs::read_to_string(&payload).unwrap(), broken);
+        client.finish();
+    }
+}

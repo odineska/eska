@@ -30,8 +30,8 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
               "required":["objectId","snapshot","writable","formatWritable","view","paths"],
               "properties":{"objectId":{"type":"string"},"snapshot":snapshot(),
                 "writable":{"type":"boolean"},"formatWritable":{"type":"boolean"},"insertWritable":{"type":"boolean"},"styleWritable":{"type":"boolean"},"geometryWritable":{"type":"boolean"},"regionsWritable":{"type":"boolean"},"drawingsWritable":{"type":"boolean"},
-                "view":{"enum":["overview","areas","parameters","cells","drawings","columns","rows","merges","formats","fonts","lines","pictures","references"]},"paths":{"type":"array"},
-                "items":{"type":"array"},"referenceItemSchema":{"type":"object"},"nextOffset":{"type":["integer","null"]},"scanComplete":{"type":"boolean"},"dynamicReferencesUnknown":{"const":true},"scanScope":{"const":"modulesMentioningTemplate"},"scannedModules":{"type":"integer"},"skippedModules":{"type":"integer"},"scanBounded":{"type":"boolean"},
+                "view":{"enum":["overview","areas","parameters","cells","drawings","columns","rows","merges","formats","fonts","lines","pictures","references","diagnostics"]},"paths":{"type":"array"},
+                "items":{"type":"array"},"nextOffset":{"type":["integer","null"]},"scanComplete":{"type":"boolean"},"dynamicReferencesUnknown":{"const":true},"scanScope":{"const":"modulesMentioningTemplate"},"scannedModules":{"type":"integer"},"skippedModules":{"type":"integer"},"scanBounded":{"type":"boolean"},
                 "total":{"type":"integer"},"formats":{"type":"array"}}}}});
     } else {
         descriptor["inputSchema"]["properties"]["request"] =
@@ -160,6 +160,16 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
             return result["rowCount"].is_u64()
                 && result["columnCount"].is_u64()
                 && result["requestSchemas"].is_object();
+        }
+        if request["view"] == "diagnostics"
+            && (!result["complete"].is_boolean()
+                || result["projectionOnly"] != true
+                || result["errors"]
+                    .as_u64()
+                    .zip(result["warnings"].as_u64())
+                    .is_none_or(|(e, w)| e.checked_add(w) != result["total"].as_u64()))
+        {
+            return false;
         }
         if request["view"] == "references" && !valid_reference_page(request, result) {
             return false;

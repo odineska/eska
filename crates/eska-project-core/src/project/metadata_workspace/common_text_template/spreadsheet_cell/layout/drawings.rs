@@ -18,7 +18,7 @@ pub(super) struct Drawing {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) names: Vec<String>,
     pub(super) kind: String,
-    format: Option<u32>,
+    pub(super) format: Option<u32>,
     pub(super) begin_row: u32,
     begin_row_offset: i32,
     pub(super) end_row: u32,
@@ -29,7 +29,7 @@ pub(super) struct Drawing {
     end_column_offset: i32,
     pub(super) columns_id: Option<String>,
     z_order: u32,
-    picture_index: Option<u32>,
+    pub(super) picture_index: Option<u32>,
     picture_size: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     auto_size: Option<bool>,
@@ -44,7 +44,7 @@ pub(super) struct Drawing {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Picture {
-    index: u32,
+    pub(super) index: u32,
     /// A bounded static PNG candidate, not a promise that the data is valid.
     available: bool,
     reference: bool,
@@ -114,7 +114,10 @@ fn drawing(root: Node<'_, '_>, text_budget: &mut usize) -> Option<Drawing> {
     })
 }
 
-pub(super) fn drawings(root: Node<'_, '_>, budget: &mut usize) -> Vec<Drawing> {
+pub(super) fn drawings(
+    root: Node<'_, '_>,
+    budget: &mut usize,
+) -> (Vec<Drawing>, BTreeMap<u32, Vec<String>>) {
     let mut result: Vec<_> = children(root, SPREADSHEET, "drawing")
         .filter_map(|node| drawing(node, budget))
         .collect();
@@ -131,7 +134,7 @@ pub(super) fn drawings(root: Node<'_, '_>, budget: &mut usize) -> Vec<Drawing> {
     for drawing in &mut result {
         drawing.names = names.remove(&drawing.id).unwrap_or_default();
     }
-    result
+    (result, names)
 }
 
 fn picture_entry<'a, 'input>(node: Node<'a, 'input>) -> Option<(u32, Node<'a, 'input>)> {
