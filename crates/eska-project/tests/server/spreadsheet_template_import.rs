@@ -1562,3 +1562,68 @@ fn spreadsheet_replace_rpc_negotiates_155_and_preserves_reviewed_bytes() {
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_paint_rpc_negotiates_156_and_preserves_reviewed_bytes() {
+    for (kind, minor, writable) in [
+        (None, 155, true),
+        (None, 156, false),
+        (None, 156, true),
+        (Some("Document"), 156, true),
+        (Some("Report"), 156, true),
+        (Some("DataProcessor"), 156, true),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("paint");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, kind, "2.20");
+        let source = "<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet'><columns><size>2</size></columns><rowsItem><index>1</index><row><c><c><f>1</f></c></c><c><c><f>2</f><parameter>Сумма</parameter></c></c></row></rowsItem><format><backColor>#FF0000</backColor></format><format><fillType>Parameter</fillType></format></document>";
+        fs::write(&payload, source).unwrap();
+        let id = match kind {
+            Some("Document") => "document:Notice/template:Sheet",
+            Some("Report") => "report:Notice/template:Sheet",
+            Some("DataProcessor") => "data-processor:Notice/template:Sheet",
+            _ => "common-template:Sheet",
+        };
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"paint-test","version":"1"},"allowPropertyEdits":writable}));
+        let allowed = minor >= 156 && writable;
+        assert_eq!(
+            hello["capabilities"]["spreadsheetPaintFormat"] == true,
+            allowed
+        );
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":id});
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        args["snapshot"] = layout["snapshot"].clone();
+        args["paint"] = json!({"sourceRow":1,"sourceColumn":0,"range":{"row":1,"column":1,"endRow":1,"endColumn":1}});
+        let response = client.response("metadata/spreadsheetPaintFormatPreview", &args);
+        if !allowed {
+            assert!(response["error"].is_object());
+            assert_eq!(fs::read_to_string(&payload).unwrap(), source);
+            client.finish();
+            continue;
+        }
+        let plan = &response["result"];
+        assert_eq!(plan["sourceFormat"], 1);
+        assert_eq!(plan["cells"][0]["afterFormat"], 3);
+        assert_eq!(fs::read_to_string(&payload).unwrap(), source);
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(
+            client.response("metadata/spreadsheetPaintFormatApply", &args)["error"].is_object()
+        );
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let applied = client.request("metadata/spreadsheetPaintFormatApply", &args);
+        assert_eq!(applied["resultSnapshot"], plan["resultSnapshot"]);
+        assert_eq!(
+            fs::read_to_string(&payload).unwrap(),
+            source.replace("<f>2</f>", "<f>3</f>").replace("</document>", "<format><backColor>#FF0000</backColor><fillType>Parameter</fillType></format></document>")
+        );
+        args["generation"] = applied["generation"].clone();
+        assert!(
+            client.response("metadata/spreadsheetPaintFormatApply", &args)["error"].is_object()
+        );
+        client.finish();
+    }
+}

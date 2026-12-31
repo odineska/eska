@@ -281,6 +281,25 @@ fn drawings_branch(apply: bool) -> Value {
     json!({"type":"object","additionalProperties":false,"required":required,"properties":props})
 }
 
+fn paint_format_branch(apply: bool) -> Value {
+    let row = json!({"type":"integer","minimum":0,"maximum":99999});
+    let col = json!({"type":"integer","minimum":0,"maximum":4095});
+    let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},"snapshot":snapshot(),"operation":{"const":"paintFormat"},"paint":{"type":"object","additionalProperties":false,"required":["sourceRow","sourceColumn","range"],"properties":{
+      "sourceRow":row,"sourceColumn":col,"range":{"type":"object","additionalProperties":false,"required":["row","column","endRow","endColumn"],"properties":{"row":row,"column":col,"endRow":row,"endColumn":col}}}}});
+    let mut required = vec![
+        "schemaVersion",
+        "objectId",
+        "snapshot",
+        "operation",
+        "paint",
+    ];
+    if apply {
+        properties["outputSnapshot"] = snapshot();
+        required.push("outputSnapshot");
+    }
+    json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
+}
+
 fn replace_text_branch(apply: bool) -> Value {
     let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},"snapshot":snapshot(),"operation":{"const":"replaceText"},"replace":{"type":"object","additionalProperties":false,"required":["query","replacement","language","caseSensitive"],"properties":{
         "query":{"type":"string","minLength":1,"maxLength":1024},"replacement":{"type":"string","maxLength":16384},"language":{"type":"string"},"caseSensitive":{"type":"boolean"},"wholeCell":{"type":"boolean"},
@@ -330,6 +349,7 @@ pub fn spreadsheet_full_schema(
     }
     if format_writable {
         branches.push(replace_text_branch(apply));
+        branches.push(paint_format_branch(apply));
     }
     let mut schema = json!({"oneOf":branches});
     if style_writable {
@@ -343,9 +363,9 @@ pub fn spreadsheet_full_schema(
 #[must_use]
 pub fn spreadsheet_static_schema(apply: bool) -> Value {
     let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},
-        "snapshot":snapshot(),"operation":{"enum":["text","format","insertCells","defineStyles","configureGeometry","editRegions","defineDrawings","replaceText"]},
+        "snapshot":snapshot(),"operation":{},
         "cell":{"type":"object"},"text":{"type":"string","maxLength":16384},"patch":format_patch_schema(),
-        "cells":{"type":"array","minItems":1,"maxItems":512},"styles":{"type":"object","required":["fonts","lines","formats"]},"geometry":{"type":"object","required":["columnSets","rows"]},"regions":{"type":"object","required":["areas","merges","removeAreas","unmerge"]},"drawings":{"type":"object","required":["pictures","drawings"]},"replace":{"type":"object"}});
+        "cells":{"type":"array","minItems":1,"maxItems":512},"styles":{"type":"object","required":["fonts","lines","formats"]},"geometry":{"type":"object","required":["columnSets","rows"]},"regions":{"type":"object","required":["areas","merges","removeAreas","unmerge"]},"drawings":{"type":"object","required":["pictures","drawings"]},"replace":{"type":"object"},"paint":{"type":"object"}});
     let mut required = vec!["schemaVersion", "objectId", "snapshot", "operation"];
     if apply {
         properties["outputSnapshot"] = snapshot();
@@ -360,6 +380,7 @@ pub fn spreadsheet_static_schema(apply: bool) -> Value {
         {"properties":{"operation":{"const":"configureGeometry"}},"required":["geometry"]},
         {"properties":{"operation":{"const":"editRegions"}},"required":["regions"]},
         {"properties":{"operation":{"const":"defineDrawings"}},"required":["drawings"]},
-        {"properties":{"operation":{"const":"replaceText"}},"required":["replace"]}
+        {"properties":{"operation":{"const":"replaceText"}},"required":["replace"]},
+        {"properties":{"operation":{"const":"paintFormat"}},"required":["paint"]}
     ]})
 }

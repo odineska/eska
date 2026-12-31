@@ -54,8 +54,9 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
               {"properties":{"operation":{"const":"configureGeometry"}},"required":["columnSetIds","changedColumnRecords","changedRows","defaultChanged"]},
               {"properties":{"operation":{"const":"defineStyles"}},"required":["fontIds","lineIds","formatIds","addedFonts","addedLines","addedFormats"]},
               {"properties":{"operation":{"const":"replaceText"}},"required":["cells","matchedCells","occurrences","skippedCells","skippedOccurrences","unchangedCells","unexaminedCells"]},
+              {"properties":{"operation":{"const":"paintFormat"}},"required":["sourceFormat","cells","skippedCells","missingCells","unchangedCells","addedFormats"]},
               {"properties":{"operation":{"enum":["text","format"]}},"required":["cell","before","after"]}],
-            "properties":{"objectId":{"type":"string"},"operation":{"type":"string"},"columnSetIds":{"type":"object"},"changedColumnRecords":{"type":"integer"},"changedRows":{"type":"integer"},"defaultChanged":{"type":"boolean"},"fontIds":{"type":"object"},"lineIds":{"type":"object"},"formatIds":{"type":"object"},"cells":{"type":"array"},"inserted":{"type":"integer"},
+            "properties":{"objectId":{"type":"string"},"operation":{},"columnSetIds":{"type":"object"},"changedColumnRecords":{"type":"integer"},"changedRows":{"type":"integer"},"defaultChanged":{"type":"boolean"},"fontIds":{"type":"object"},"lineIds":{"type":"object"},"formatIds":{"type":"object"},"cells":{"type":"array"},"inserted":{"type":"integer"},
               "cell":{"type":"object"},"snapshot":snapshot(),"outputSnapshot":snapshot(),
               "resultSnapshot":snapshot(),"changed":{"type":"boolean"},"paths":{"type":"array"}}}}});
         descriptor["workflow"] = json!({
@@ -457,6 +458,7 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
     }
     match request["operation"].as_str() {
         Some("replaceText") => return valid_replace_response(request, result),
+        Some("paintFormat") => return valid_paint_response(request, result),
         Some("defineDrawings") => return valid_drawings_response(request, result),
         Some("editRegions") => return valid_regions_response(request, result),
         Some("configureGeometry") => return valid_geometry_response(request, result),
@@ -492,6 +494,76 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
             }
         })
     }) && result["before"].is_object()
+}
+
+fn valid_paint_response(request: &Value, result: &Value) -> bool {
+    let range = &request["paint"]["range"];
+    let (
+        Some(row),
+        Some(col),
+        Some(er),
+        Some(ec),
+        Some(cells),
+        Some(source),
+        Some(skipped),
+        Some(missing),
+        Some(same),
+        Some(added),
+    ) = (
+        range["row"].as_u64(),
+        range["column"].as_u64(),
+        range["endRow"].as_u64(),
+        range["endColumn"].as_u64(),
+        result["cells"].as_array(),
+        result["sourceFormat"].as_u64(),
+        result["skippedCells"].as_u64(),
+        result["missingCells"].as_u64(),
+        result["unchangedCells"].as_u64(),
+        result["addedFormats"].as_u64(),
+    )
+    else {
+        return false;
+    };
+    if row > er
+        || col > ec
+        || er >= 100_000
+        || ec >= 4096
+        || cells.len() > 512
+        || !(1..=50_000).contains(&source)
+        || added > cells.len() as u64
+        || result["changed"] != (!cells.is_empty())
+    {
+        return false;
+    }
+    let count = (er - row + 1) * (ec - col + 1);
+    if count > 512
+        || skipped
+            .checked_add(missing)
+            .and_then(|v| v.checked_add(same))
+            .and_then(|v| v.checked_add(cells.len() as u64))
+            != Some(count)
+    {
+        return false;
+    }
+    let mut previous = None;
+    cells.iter().all(|c| {
+        let (Some(r), Some(k), Some(before), Some(after)) = (
+            c["row"].as_u64(),
+            c["column"].as_u64(),
+            c["beforeFormat"].as_u64(),
+            c["afterFormat"].as_u64(),
+        ) else {
+            return false;
+        };
+        let valid = (row..=er).contains(&r)
+            && (col..=ec).contains(&k)
+            && (1..=50_000).contains(&before)
+            && (1..=50_000).contains(&after)
+            && before != after
+            && previous.is_none_or(|p| p < (r, k));
+        previous = Some((r, k));
+        valid
+    })
 }
 
 fn valid_replace_response(request: &Value, result: &Value) -> bool {

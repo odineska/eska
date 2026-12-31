@@ -206,16 +206,18 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
         let dynamic = overview["result"]["requestSchemas"][name]["oneOf"]
             .as_array()
             .unwrap();
-        let offered = descriptor["inputSchema"]["properties"]["request"]["properties"]["operation"]
-            ["enum"]
+        let offered: Vec<_> = descriptor["inputSchema"]["properties"]["request"]["oneOf"]
             .as_array()
-            .unwrap();
+            .unwrap()
+            .iter()
+            .map(|branch| branch["properties"]["operation"]["const"].clone())
+            .collect();
         assert_eq!(
             dynamic
                 .iter()
                 .map(|branch| branch["properties"]["operation"]["const"].as_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["text", "format", "replaceText"]
+            ["text", "format", "replaceText", "paintFormat"]
         );
         assert!(
             dynamic
@@ -229,6 +231,7 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
                 && offered.contains(&json!("editRegions"))
                 && offered.contains(&json!("defineDrawings"))
                 && offered.contains(&json!("replaceText"))
+                && offered.contains(&json!("paintFormat"))
         );
     }
 }
@@ -324,7 +327,8 @@ fn spreadsheet_insert_tools_build_typed_sparse_cells_from_blank() {
             "configureGeometry",
             "editRegions",
             "defineDrawings",
-            "replaceText"
+            "replaceText",
+            "paintFormat"
         ]
     );
     let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"insertCells","cells":[
@@ -963,4 +967,38 @@ fn spreadsheet_replace_preview_apply_is_literal_atomic_and_snapshot_bound() {
     assert_eq!(preview["result"]["cells"].as_array().unwrap().len(), 1);
     assert_eq!(preview["result"]["cells"][0]["column"], 1);
     assert_eq!(fs::read_to_string(&body).unwrap(), expected);
+}
+
+#[test]
+fn spreadsheet_paint_preview_and_apply_preserves_parameter_and_number_format() {
+    let (dir, body) = fixture();
+    let root = &dir.0;
+    let before = property_sample::files(root);
+    let info = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"overview"}),
+        true,
+    );
+    let mut req = json!({"schemaVersion":1,"objectId":ID,"snapshot":info["result"]["snapshot"],"operation":"paintFormat","paint":{"sourceRow":0,"sourceColumn":0,"range":{"row":0,"column":1,"endRow":0,"endColumn":2}}});
+    let result = edit(root, "metadata.spreadsheet_preview", &req, false, true);
+    let plan = &result["result"];
+    assert_eq!(plan["sourceFormat"], 1);
+    assert_eq!(plan["cells"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["unchangedCells"], 1);
+    assert_eq!(plan["addedFormats"], 1);
+    assert_eq!(property_sample::files(root), before);
+    req["outputSnapshot"] = plan["outputSnapshot"].clone();
+    edit(root, "metadata.spreadsheet_apply", &req, false, false);
+    let mut wrong = req.clone();
+    wrong["paint"]["range"]["endColumn"] = json!(1);
+    edit(root, "metadata.spreadsheet_apply", &wrong, true, false);
+    let applied = edit(root, "metadata.spreadsheet_apply", &req, true, true);
+    assert_eq!(applied["result"]["resultSnapshot"], plan["resultSnapshot"]);
+    let output = fs::read_to_string(&body).unwrap();
+    assert!(output.contains(
+        "<f>3</f><parameter>Сумма</parameter><detailParameter>Контрагент</detailParameter>"
+    ));
+    assert!(output.contains("<v8:content>ЧЦ=15; ЧДЦ=2</v8:content>"));
+    assert!(output.contains("<format><fillType>Parameter</fillType><format><v8:item><v8:lang>ru</v8:lang><v8:content>ЧЦ=15; ЧДЦ=2</v8:content></v8:item></format></format>"));
+    edit(root, "metadata.spreadsheet_apply", &req, true, false);
 }

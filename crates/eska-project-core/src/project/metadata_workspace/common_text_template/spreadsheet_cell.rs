@@ -3,6 +3,7 @@ mod drawing_authoring;
 mod format_edit;
 mod geometry;
 mod insert;
+mod paint_format;
 mod regions;
 mod replace_text;
 mod structure;
@@ -11,6 +12,9 @@ pub use drawing_authoring::{DrawingBookRequest, SpreadsheetDrawingEdit};
 pub use format_edit::{SpreadsheetFormatEdit, SpreadsheetFormatPatch};
 pub use geometry::{GeometryRequest, SpreadsheetGeometryEdit};
 pub use insert::{InsertedCellAddress, NewCellContent, NewSpreadsheetCell, SpreadsheetInsertEdit};
+pub use paint_format::{
+    PaintFormatReceipt, PaintFormatRequest, PaintedCell, SpreadsheetPaintFormatEdit,
+};
 pub use regions::{RegionsRequest, SpreadsheetRegionsEdit};
 pub use replace_text::{
     ReplaceRange, ReplaceTextReceipt, ReplaceTextRequest, ReplacedCell, SpreadsheetReplaceTextEdit,

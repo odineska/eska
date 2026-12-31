@@ -430,7 +430,7 @@ fn qname(node: Node<'_, '_>, value: &str) -> Option<String> {
     let ns = node.lookup_namespace_uri(Some(prefix))?;
     Some(format!("{{{ns}}}{name}"))
 }
-fn canonical_key(node: Node<'_, '_>, depth: u8) -> Result<Vec<u8>, ObjectError> {
+pub(super) fn canonical_key(node: Node<'_, '_>, depth: u8) -> Result<Vec<u8>, ObjectError> {
     if depth > 8 {
         return Err(invalid_style());
     }

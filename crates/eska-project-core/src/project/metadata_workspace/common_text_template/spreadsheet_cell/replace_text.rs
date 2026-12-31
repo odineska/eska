@@ -1,11 +1,10 @@
 //! Atomic, literal search and replacement of existing localized plain-text cells.
 //! No parameter/template renaming, no XML rewrite and no repeated scalar plans.
-use super::structure::{StructurePlan, apply_byte_edits};
+use super::structure::{MergeProtection, StructurePlan, apply_byte_edits};
 use super::{
-    CORE, EditError, MAX_MERGE_CHECKS, Merge, Node, ObjectError, ObjectId, PathBuf, PlainFormats,
-    ProjectSession, SPREADSHEET, TEXT_LIMIT, children, column_scope, escape, indexed, invalid,
-    merge_anchor, merge_bounds, portable_language, required, spreadsheet_xml, text_content,
-    translations, unique, unsupported,
+    CORE, EditError, Node, ObjectError, ObjectId, PathBuf, PlainFormats, ProjectSession,
+    SPREADSHEET, TEXT_LIMIT, children, escape, indexed, invalid, portable_language, required,
+    spreadsheet_xml, text_content, translations, unique, unsupported,
 };
 use memchr::memmem::Finder;
 use serde::{Deserialize, Serialize};
@@ -15,25 +14,7 @@ const MAX_CHANGES: usize = 512;
 const MAX_PREVIEW_BYTES: usize = 256 * 1024;
 const MAX_QUERY_BYTES: usize = 1024;
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReplaceRange {
-    pub row: u32,
-    pub column: u32,
-    pub end_row: u32,
-    pub end_column: u32,
-}
-impl ReplaceRange {
-    const fn valid(self) -> bool {
-        self.row <= self.end_row
-            && self.column <= self.end_column
-            && self.end_row < 100_000
-            && self.end_column < 4096
-    }
-    const fn contains(self, row: u32, column: u32) -> bool {
-        row >= self.row && row <= self.end_row && column >= self.column && column <= self.end_column
-    }
-}
+pub use super::structure::CellRange as ReplaceRange;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -218,26 +199,6 @@ fn display_content<'a>(content: Node<'a, '_>) -> Option<Cow<'a, str>> {
     Some(Cow::Owned(text))
 }
 
-fn bounds(
-    root: Node<'_, '_>,
-    formats: &PlainFormats,
-) -> Result<(Vec<Merge>, Vec<Merge>), ObjectError> {
-    let (mut plain, mut scoped) = (Vec::new(), Vec::new());
-    for entry in children(root, SPREADSHEET, "merge") {
-        let merge = merge_bounds(entry)?;
-        if let Some(id) = column_scope(entry, "columnsID")? {
-            if !formats.named.contains_key(&id) {
-                return Err(unsupported());
-            }
-            // Do not infer which scoped merge anchor is editable. Exclude all
-            // its coordinates; ordinary cells outside it can still be reviewed.
-            scoped.push(merge);
-        } else {
-            plain.push(merge);
-        }
-    }
-    Ok((plain, scoped))
-}
 // Map decoded text offsets onto the exact XML spelling. Only replaced spans
 // change: untouched entities, CRLF/LF, punctuation and whitespace stay intact.
 fn xml_scalar(raw: &str) -> Option<(char, usize)> {
@@ -403,8 +364,7 @@ fn replace_plan(
     let doc = spreadsheet_xml(source)?;
     let root = doc.root_element();
     let formats = PlainFormats::read(root)?;
-    let (plain, scoped) = bounds(root, &formats)?;
-    let mut budget = MAX_MERGE_CHECKS;
+    let mut merges = MergeProtection::read(root, &formats)?;
     let query = if request.case_sensitive {
         Cow::Borrowed(request.query.as_str())
     } else {
@@ -452,17 +412,11 @@ fn replace_plan(
             }
             receipt.matched_cells += 1;
             receipt.occurrences += ranges.len();
-            budget = budget
-                .checked_sub(plain.len() + scoped.len())
-                .ok_or_else(|| invalid("replacement", "spreadsheet_listing_too_complex"))?;
+            let safe_merge = merges.allows(row_index, column, "replacement")?;
             let allowed = row_formats
                 .as_ref()
                 .is_ok_and(|f| formats.require_text(*f, cell, column).is_ok())
-                && merge_anchor(&plain, row_index, column)
-                && !scoped.iter().any(|m| {
-                    (m.row..=m.end_row).contains(&row_index)
-                        && (m.column..=m.end_column).contains(&column)
-                })
+                && safe_merge
                 && translations(cell).is_ok_and(|items| {
                     items.get(request.language.as_str()).copied().flatten() == Some(content)
                 });

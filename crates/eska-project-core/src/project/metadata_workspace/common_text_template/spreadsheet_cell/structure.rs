@@ -1,10 +1,75 @@
 //! Shared exact source review, byte plan and publication for spreadsheet structure.
 use super::{
-    EditError, FileChange, Guard, Node, ObjectError, ObjectId, PathBuf, ProjectSession, Source,
-    TemplateText, invalid, snapshot_bytes, spreadsheet_xml, target_for_cell, unsupported,
+    EditError, FileChange, Guard, MAX_MERGE_CHECKS, Merge, Node, ObjectError, ObjectId, PathBuf,
+    PlainFormats, ProjectSession, SPREADSHEET, Source, TemplateText, children, column_scope,
+    invalid, merge_anchor, merge_bounds, snapshot_bytes, spreadsheet_xml, target_for_cell,
+    unsupported,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::Range};
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CellRange {
+    pub row: u32,
+    pub column: u32,
+    pub end_row: u32,
+    pub end_column: u32,
+}
+impl CellRange {
+    pub(super) const fn valid(self) -> bool {
+        self.row <= self.end_row
+            && self.column <= self.end_column
+            && self.end_row < 100_000
+            && self.end_column < 4096
+    }
+    pub(super) const fn contains(self, row: u32, column: u32) -> bool {
+        row >= self.row && row <= self.end_row && column >= self.column && column <= self.end_column
+    }
+}
+
+/// Existing unscoped anchors are safe; scoped merge rectangles stay protected.
+pub(super) struct MergeProtection {
+    plain: Vec<Merge>,
+    scoped: Vec<Merge>,
+    budget: usize,
+}
+impl MergeProtection {
+    pub(super) fn read(root: Node<'_, '_>, formats: &PlainFormats) -> Result<Self, ObjectError> {
+        let (mut plain, mut scoped) = (Vec::new(), Vec::new());
+        for entry in children(root, SPREADSHEET, "merge") {
+            let merge = merge_bounds(entry)?;
+            if let Some(id) = column_scope(entry, "columnsID")? {
+                if !formats.named.contains_key(&id) {
+                    return Err(unsupported());
+                }
+                scoped.push(merge);
+            } else {
+                plain.push(merge);
+            }
+        }
+        Ok(Self {
+            plain,
+            scoped,
+            budget: MAX_MERGE_CHECKS,
+        })
+    }
+    pub(super) fn allows(
+        &mut self,
+        row: u32,
+        column: u32,
+        field: &'static str,
+    ) -> Result<bool, ObjectError> {
+        self.budget = self
+            .budget
+            .checked_sub(self.plain.len() + self.scoped.len())
+            .ok_or_else(|| invalid(field, "spreadsheet_listing_too_complex"))?;
+        Ok(merge_anchor(&self.plain, row, column)
+            && !self.scoped.iter().any(|m| {
+                (m.row..=m.end_row).contains(&row) && (m.column..=m.end_column).contains(&column)
+            }))
+    }
+}
 
 pub(super) struct Spelling {
     // Precompute the indentation levels, no allocation per cell separator.

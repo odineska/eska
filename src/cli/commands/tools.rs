@@ -429,7 +429,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: spreadsheet::PREVIEW,
-        description: "Preview text, format, insertCells, defineStyles, configureGeometry, editRegions or defineDrawings; use exact requestSchemas in spreadsheet_read overview. No writes.",
+        description: "Preview any edit without writes; see spreadsheet_read overview requestSchemas.",
         effect: "preview",
         argv: &["metadata", "spreadsheet-preview", "-"],
         fields: &[text("project", "project", false), body("request")],
@@ -438,7 +438,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: spreadsheet::APPLY,
-        description: "Apply the same preview request plus outputSnapshot after approval. Requires --allow-write. Never auto-retry; reread resultSnapshot.",
+        description: "Apply approved preview with outputSnapshot and --allow-write; never auto-retry.",
         effect: "write",
         argv: &["metadata", "spreadsheet-apply", "-"],
         fields: &[text("project", "project", false), body("request")],
