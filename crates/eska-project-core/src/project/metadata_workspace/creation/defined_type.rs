@@ -137,6 +137,8 @@ pub(super) enum IndependentResourceReferences220 {
     Second(bool),
     MonthAccount,
     QuarterAccount,
+    MonthDate,
+    YearDate,
 }
 
 // Primitive capabilities are role-specific; only the native Day resource
@@ -197,12 +199,20 @@ impl DefinedTypeProfile {
                 true,
                 true,
             )
-            | Self::DirectRecorderMonthDimension220 => &[DateFractions::Date],
+            | Self::DirectRecorderMonthDimension220
+            | Self::IndependentPeriodicReferenceResource220(
+                IndependentResourceReferences220::Day(false)
+                | IndependentResourceReferences220::MonthAccount
+                | IndependentResourceReferences220::MonthDate
+                | IndependentResourceReferences220::YearDate,
+            ) => &[DateFractions::Date],
             Self::DirectRecorderSecondDimension220
             | Self::SecondIndependentDimension220(true, true, true) => &[DateFractions::DateTime],
-            Self::SecondIndependentDimension220(false, true, true) => {
-                &[DateFractions::Date, DateFractions::DateTime]
-            }
+            Self::SecondIndependentDimension220(false, true, true)
+            | Self::IndependentPeriodicReferenceResource220(
+                IndependentResourceReferences220::Day(true)
+                | IndependentResourceReferences220::Second(_),
+            ) => &[DateFractions::Date, DateFractions::DateTime],
             Self::IndependentRegisterDirectField222(_)
             | Self::RegisterDirect222(
                 DirectRegisterTypes222::ScalarDimension { .. }

@@ -204,7 +204,8 @@ fn render_defaults(
     let native_dimension_220 = own_configuration
         && version == Some("2.20")
         && (native_independent_reference_defaults_220(node, request, types)
-            || native_scalar_dimension_defaults_220(node, request));
+            || native_scalar_dimension_defaults_220(node, request)
+            || native_independent_date_resource_defaults_220(node, request));
     let native_reference_defaults = native_nonperiodical_reference
         || native_profile_chart
         || native_recorder_mixed_resource
@@ -382,6 +383,36 @@ fn native_scalar_dimension_defaults_220(node: Node<'_, '_>, request: &CreateRequ
             )
         )
     })
+}
+
+// These independent resource profiles export a nil filling value and
+// DontCheck while old records retain a typed empty date.
+fn native_independent_date_resource_defaults_220(
+    node: Node<'_, '_>,
+    request: &CreateRequest,
+) -> bool {
+    request.kind == CreationKind::Resource
+        && native_register_defaults_profile(node, |profile| {
+            matches!(
+                (profile, request.types.as_slice()),
+                (
+                    (
+                        Some("Independent"),
+                        Some("Day" | "Month" | "Second"),
+                        Some("false" | "true")
+                    ) | (Some("Independent"), Some("Year"), Some("true")),
+                    [CreateType::Date {
+                        fractions: DateFractions::Date
+                    }],
+                ) | (
+                    (Some("Independent"), Some("Day"), Some("true"))
+                        | (Some("Independent"), Some("Second"), Some("false" | "true")),
+                    [CreateType::Date {
+                        fractions: DateFractions::DateTime
+                    }],
+                )
+            )
+        })
 }
 
 // Both native XML versions share this exact bounded composition. A single

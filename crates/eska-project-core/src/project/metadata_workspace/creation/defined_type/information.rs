@@ -249,6 +249,8 @@ impl<'a> RegisterOwner<'a> {
             ("Day", main) => Some(Profile::Day(main)),
             ("Second", main) => Some(Profile::Second(main)),
             ("Month", true) => Some(Profile::MonthAccount),
+            ("Month", false) => Some(Profile::MonthDate),
+            ("Year", true) => Some(Profile::YearDate),
             ("Quarter", false) => Some(Profile::QuarterAccount),
             _ => None,
         }

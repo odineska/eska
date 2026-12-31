@@ -158,7 +158,9 @@ fn periodic_roles_keep_independent_direct_and_named_choices() {
             independent,
             "Month",
             off,
-            Some(Profile::DirectIndependentPeriodicResource220),
+            Some(Profile::IndependentPeriodicReferenceResource220(
+                super::super::IndependentResourceReferences220::MonthDate,
+            )),
             Some(Profile::DirectIndependentPeriodicDimension220),
         ),
         (

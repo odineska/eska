@@ -10221,6 +10221,115 @@ fn reject_periodic_reference_resource_shapes(
     }
 }
 
+fn independent_date_resource_count(period: &str, main: &str) -> usize {
+    3 + usize::from(
+        matches!(period, "Day" | "Month" | "Second") || (period == "Year" && main == "true"),
+    )
+}
+
+#[test]
+fn xml_220_independent_periodic_date_resources_exact_profiles() {
+    let root = fixture();
+    let owner = declare_codes_register(&root, DIRECT_RESOURCE_DIMENSION);
+    let original = fs::read_to_string(&owner).unwrap();
+    let config = root.0.join("src/Configuration.xml");
+    let orig_config = fs::read_to_string(&config).unwrap();
+    for (period, main) in [
+        ("Day", false),
+        ("Day", true),
+        ("Month", false),
+        ("Month", true),
+        ("Second", false),
+        ("Second", true),
+        ("Year", false),
+        ("Year", true),
+        ("Quarter", false),
+        ("Quarter", true),
+    ] {
+        let before = periodic_attribute_xml(&original, "Independent", period, [main, false, false]);
+        fs::write(&owner, &before).unwrap();
+        let schema = json_output(&root, "en", DIRECT_RESOURCE_SCHEMA, None, true);
+        let caps = &schema["result"]["capabilities"];
+        let allow_date = matches!(period, "Day" | "Month" | "Second") || (period == "Year" && main);
+        let allow_datetime = period == "Second" || (period == "Day" && main);
+        assert_eq!(
+            caps["primitiveTypes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["default"]["kind"] == "date"),
+            allow_date
+        );
+        if allow_date {
+            let fractions: Vec<_> = caps["dateFractions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["value"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                fractions,
+                if allow_datetime {
+                    vec!["date", "dateTime"]
+                } else {
+                    vec!["date"]
+                }
+            );
+        }
+        for (allowed, fraction, native) in [
+            (allow_date, "date", "Date"),
+            (allow_datetime, "date-time", "DateTime"),
+            (false, "time", "Time"),
+        ] {
+            let args = direct_resource_args(&["--type", "date", "--date-fractions", fraction]);
+            let plan = json_output(&root, "en", &args, None, allowed);
+            if allowed {
+                let fragment = plan["result"]["changes"][0]["replacement"]
+                    .as_str()
+                    .unwrap();
+                assert!(
+                    fragment.contains(&format!("<v8:DateFractions>{native}</v8:DateFractions>"))
+                );
+                for marker in [
+                    "<FillValue xsi:nil=\"true\"/>",
+                    "<FillChecking>DontCheck</FillChecking>",
+                    "<Indexing>DontIndex</Indexing>",
+                ] {
+                    assert!(fragment.contains(marker));
+                }
+                let apply = ["add", "--plan", "-", "--no-input", "--format", "json"];
+                fs::write(&owner, format!("{before}<!-- stale -->")).unwrap();
+                json_output(&root, "en", &apply, Some(&plan), false);
+                fs::write(&owner, &before).unwrap();
+                json_output(&root, "en", &apply, Some(&plan), true);
+                assert!(fs::read_to_string(&owner).unwrap().contains(fragment));
+                fs::write(&owner, &before).unwrap();
+            }
+            assert_eq!(fs::read_to_string(&owner).unwrap(), before);
+        }
+        let args = direct_resource_args(&["--type", "date", "--date-fractions", "date"]);
+        for changed in [
+            before.replace(
+                "EnableTotalsSliceFirst>false",
+                "EnableTotalsSliceFirst>true",
+            ),
+            before.replace("EnableTotalsSliceLast>false", "EnableTotalsSliceLast>true"),
+            before.replace(
+                "</InformationRegister>",
+                "<ObjectBelonging>Adopted</ObjectBelonging></InformationRegister>",
+            ),
+        ] {
+            fs::write(&owner, &changed).unwrap();
+            json_output(&root, "en", &args, None, false);
+            assert_eq!(fs::read_to_string(&owner).unwrap(), changed);
+        }
+        fs::write(&owner, &before).unwrap();
+        fs::write(&config, orig_config.replace("2.20", "2.22")).unwrap();
+        json_output(&root, "en", &args, None, false);
+        fs::write(&config, &orig_config).unwrap();
+    }
+}
+
 #[test]
 fn direct_independent_periodic_catalog_resources_require_exact_profile_and_snapshots() {
     let root = fixture();
@@ -10269,7 +10378,7 @@ fn direct_independent_periodic_catalog_resources_require_exact_profile_and_snaps
                     .as_array()
                     .unwrap()
                     .len(),
-                3
+                independent_date_resource_count(period, main)
             );
             let plan = json_output(&root, "en", &args, None, true);
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -10287,7 +10396,7 @@ fn direct_independent_periodic_catalog_resources_require_exact_profile_and_snaps
             fs::write(&owner, &before).unwrap();
             for types in [
                 vec!["--type", "reference", "--reference", "document:Sale"],
-                vec!["--type", "date"],
+                vec!["--type", "date", "--date-fractions", "time"],
             ] {
                 let invalid = direct_resource_args(&types);
                 let allowed = direct_document && types.contains(&"document:Sale");
@@ -10371,7 +10480,7 @@ fn direct_independent_periodic_enum_resources_require_exact_profile_and_snapshot
                     .as_array()
                     .unwrap()
                     .len(),
-                3
+                independent_date_resource_count(period, main)
             );
             let plan = json_output(&root, "en", &args, None, true);
             assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -10389,7 +10498,7 @@ fn direct_independent_periodic_enum_resources_require_exact_profile_and_snapshot
             fs::write(&owner, &before).unwrap();
             for types in [
                 vec!["--type", "reference", "--reference", "document:Sale"],
-                vec!["--type", "date"],
+                vec!["--type", "date", "--date-fractions", "time"],
             ] {
                 let invalid = direct_resource_args(&types);
                 let allowed = direct_document && types.contains(&"document:Sale");
@@ -10448,7 +10557,7 @@ fn independent_periodic_boolean_resources_require_exact_owner_and_root_profiles(
             let choices = schema["result"]["capabilities"]["primitiveTypes"]
                 .as_array()
                 .unwrap();
-            assert_eq!(choices.len(), 3);
+            assert_eq!(choices.len(), independent_date_resource_count(period, main));
             for kind in ["boolean", "number"] {
                 assert!(
                     choices
@@ -10459,7 +10568,7 @@ fn independent_periodic_boolean_resources_require_exact_owner_and_root_profiles(
             for values in [
                 vec!["--type", "reference", "--reference", "document:Sale"],
                 vec!["--type", "number", "--digits", "39"],
-                vec!["--type", "date"],
+                vec!["--type", "date", "--date-fractions", "time"],
             ] {
                 let allowed =
                     matches!(period, "Day" | "Second") && values.contains(&"document:Sale");
@@ -10562,7 +10671,7 @@ fn independent_periodic_number_resources_require_exact_profiles_and_qualifiers()
                     "--fraction-digits",
                     "6",
                 ],
-                vec!["--type", "date"],
+                vec!["--type", "date", "--date-fractions", "time"],
             ] {
                 json_output(&root, "en", &direct_resource_args(&invalid), None, false);
                 assert_eq!(fs::read_to_string(&owner).unwrap(), before);
@@ -10829,7 +10938,10 @@ fn independent_periodic_variable_strings_are_scoped_and_bounded() {
             assert_eq!(caps["limits"]["stringLengthMin"], 0);
             assert_eq!(caps["limits"]["stringLengthMax"], 1024);
             let supported = caps["primitiveTypes"].as_array().unwrap();
-            assert_eq!(supported.len(), 3);
+            assert_eq!(
+                supported.len(),
+                independent_date_resource_count(period, main)
+            );
             for kind in ["string", "boolean", "number"] {
                 assert!(supported.iter().any(|c| c["default"]["kind"] == kind));
             }

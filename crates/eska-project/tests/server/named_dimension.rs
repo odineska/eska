@@ -836,7 +836,7 @@ fn independent_periodic_boolean_resources_keep_verified_named_choices() {
     let mut args = json!({"sessionId":session["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"owner":OWNER,"kind":"resource"});
     let schema = client.request("metadata/creationSchema", &args);
     let choices = schema["capabilities"]["primitiveTypes"].as_array().unwrap();
-    assert_eq!(choices.len(), 3);
+    assert_eq!(choices.len(), 4);
     for kind in ["boolean", "number"] {
         assert!(
             choices
@@ -1090,10 +1090,8 @@ fn check_periodic_enum_resources(
                 } else {
                     usize::from(write_mode == "RecorderSubordinate")
                 }
-            } else if write_mode == "RecorderSubordinate" {
-                4
             } else {
-                3
+                4
             }
         );
     }
@@ -1339,7 +1337,9 @@ fn check_periodic_string_field(
     assert_string_choices(
         &schema["capabilities"],
         kind,
-        write_mode,
+        write_mode == "RecorderSubordinate"
+            || matches!(period, "Day" | "Month" | "Second")
+            || (period == "Year" && enabled_flag == Some("MainFilterOnPeriod")),
         allowed,
         dates,
         boolean,
@@ -1450,7 +1450,7 @@ fn rejected_string_field_types(
 fn assert_string_choices(
     caps: &serde_json::Value,
     field_kind: &str,
-    write_mode: &str,
+    resource_date: bool,
     allowed: bool,
     dates: &[&str],
     boolean: bool,
@@ -1475,7 +1475,7 @@ fn assert_string_choices(
             );
         } else {
             assert!(has_type("boolean") && has_type("number"));
-            assert_eq!(has_type("date"), write_mode == "RecorderSubordinate");
+            assert_eq!(has_type("date"), resource_date);
         }
         assert_eq!(caps["stringFixedSupported"], false);
         assert_eq!(caps["limits"]["stringLengthMin"], 0);
