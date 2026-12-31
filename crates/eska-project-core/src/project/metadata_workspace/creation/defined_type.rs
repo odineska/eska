@@ -1290,7 +1290,10 @@ impl ProjectSession {
             .any(|value| matches!(value, CreateType::CharacteristicValue { .. }))
         {
             if let [CreateType::CharacteristicValue { object }] = request.types.as_slice()
-                && request.kind == CreationKind::Resource
+                && matches!(
+                    request.kind,
+                    CreationKind::Resource | CreationKind::Dimension
+                )
                 && let Some(profile) =
                     self.defined_type_profile(&request.owner, input, request.kind)
             {

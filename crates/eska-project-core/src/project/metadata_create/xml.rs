@@ -206,7 +206,7 @@ fn render_defaults(
         && (native_independent_reference_defaults_220(node, request, types)
             || native_scalar_dimension_defaults_220(node, request)
             || native_independent_date_resource_defaults_220(node, request)
-            || native_characteristic_resource_defaults_220(node, request));
+            || native_characteristic_field_defaults_220(node, request));
     let native_reference_defaults = native_nonperiodical_reference
         || native_profile_chart
         || native_recorder_mixed_resource
@@ -416,27 +416,27 @@ fn native_independent_date_resource_defaults_220(
         })
 }
 
-fn native_characteristic_resource_defaults_220(
-    node: Node<'_, '_>,
-    request: &CreateRequest,
-) -> bool {
-    request.kind == CreationKind::Resource
-        && matches!(
-            request.types.as_slice(),
-            [CreateType::CharacteristicValue { .. }]
-        )
-        && native_register_defaults_profile(node, |profile| {
-            matches!(
-                profile,
-                (Some("Independent"), Some("Month" | "Second"), Some("true"))
-                    | (Some("Independent"), Some("Quarter"), Some("false"))
-                    | (
-                        Some("RecorderSubordinate"),
-                        Some("Nonperiodical" | "RecorderPosition"),
-                        Some("false")
-                    )
-            )
-        })
+fn native_characteristic_field_defaults_220(node: Node<'_, '_>, request: &CreateRequest) -> bool {
+    matches!(
+        request.types.as_slice(),
+        [CreateType::CharacteristicValue { .. }]
+    ) && native_register_defaults_profile(node, |profile| match (request.kind, profile) {
+        (
+            CreationKind::Dimension | CreationKind::Resource,
+            (Some("Independent"), Some("Nonperiodical"), Some("false")),
+        ) => true,
+        (CreationKind::Resource, profile) => matches!(
+            profile,
+            (Some("Independent"), Some("Month" | "Second"), Some("true"))
+                | (Some("Independent"), Some("Quarter"), Some("false"))
+                | (
+                    Some("RecorderSubordinate"),
+                    Some("Nonperiodical" | "RecorderPosition"),
+                    Some("false")
+                )
+        ),
+        _ => false,
+    })
 }
 
 // Both native XML versions share this exact bounded composition. A single

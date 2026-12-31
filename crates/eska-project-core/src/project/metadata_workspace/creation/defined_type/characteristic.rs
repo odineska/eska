@@ -11,6 +11,8 @@ use super::{
 enum Domain {
     ScalarPair,
     LargeReferences,
+    LargeReferences114,
+    BooleanReferences74,
     Mixed,
 }
 
@@ -20,10 +22,21 @@ impl DefinedTypeProfile {
             Self::IndependentPeriodicReferenceResource220(
                 IndependentResourceReferences220::MonthAccount
                 | IndependentResourceReferences220::QuarterAccount,
-            ) => domain != Domain::Mixed,
+            ) => matches!(domain, Domain::ScalarPair | Domain::LargeReferences),
             Self::IndependentPeriodicReferenceResource220(
                 IndependentResourceReferences220::Second(true),
-            ) => true,
+            ) => matches!(
+                domain,
+                Domain::ScalarPair | Domain::LargeReferences | Domain::Mixed
+            ),
+            Self::DirectRegisterResource220(true) => matches!(
+                domain,
+                Domain::LargeReferences | Domain::LargeReferences114 | Domain::BooleanReferences74
+            ),
+            Self::DirectRegisterDimension220(true) => matches!(
+                domain,
+                Domain::LargeReferences | Domain::BooleanReferences74
+            ),
             Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true) => {
                 domain == Domain::LargeReferences
             }
@@ -37,6 +50,8 @@ impl DefinedTypeProfile {
     fn characteristic_enabled(self) -> bool {
         self.characteristic_domain(Domain::ScalarPair)
             || self.characteristic_domain(Domain::LargeReferences)
+            || self.characteristic_domain(Domain::LargeReferences114)
+            || self.characteristic_domain(Domain::BooleanReferences74)
             || self.characteristic_domain(Domain::Mixed)
     }
 }
@@ -45,9 +60,9 @@ fn selected_domain(description: Node<'_, '_>) -> Option<(Domain, Vec<ReferenceMe
     if description
         .children()
         .filter(Node::is_element)
-        .take(114)
+        .take(115)
         .count()
-        > 113
+        > 114
     {
         return None;
     }
@@ -98,6 +113,12 @@ fn selected_domain(description: Node<'_, '_>) -> Option<(Domain, Vec<ReferenceMe
         }
         (43, 44, 26) if xs.is_empty() && plain_children(description, 113) => {
             Domain::LargeReferences
+        }
+        (35, 63, 16) if xs.is_empty() && plain_children(description, 114) => {
+            Domain::LargeReferences114
+        }
+        (45, 0, 28) if xs == BTreeSet::from(["boolean"]) && plain_children(description, 74) => {
+            Domain::BooleanReferences74
         }
         (6, 0, 3)
             if xs == BTreeSet::from(["string", "decimal", "boolean", "dateTime"])
@@ -240,6 +261,11 @@ impl ProjectSession {
             .values()
             .filter(|object| object.kind == MetadataKind::ChartOfCharacteristicTypes)
             .filter_map(|object| self.characteristic_spec(&object.id))
+            .filter(|(domain, _)| {
+                destinations
+                    .iter()
+                    .any(|(profile, _)| profile.characteristic_domain(*domain))
+            })
             .collect();
         let members: BTreeSet<_> = specs.iter().flat_map(|(_, spec)| &spec.members).collect();
         let valid =
@@ -267,7 +293,13 @@ fn recorder_resources_require_the_native_domain_and_own_profile() {
         for own in [false, true] {
             for root in [false, true] {
                 let profile = P::RecorderResource220(period, root, own);
-                for domain in [Domain::ScalarPair, Domain::LargeReferences, Domain::Mixed] {
+                for domain in [
+                    Domain::ScalarPair,
+                    Domain::LargeReferences,
+                    Domain::LargeReferences114,
+                    Domain::BooleanReferences74,
+                    Domain::Mixed,
+                ] {
                     assert_eq!(
                         profile.characteristic_domain(domain),
                         root && own && domain == expected
@@ -279,5 +311,42 @@ fn recorder_resources_require_the_native_domain_and_own_profile() {
     for period in [RecorderPeriod::Day, RecorderPeriod::Month] {
         let profile = P::RecorderResource220(period, true, true);
         assert!(!profile.characteristic_enabled());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn independent_nonperiodical_characteristic_domains_require_exact_own_field_profiles() {
+    use DefinedTypeProfile as P;
+    for domain in [
+        Domain::ScalarPair,
+        Domain::LargeReferences,
+        Domain::LargeReferences114,
+        Domain::BooleanReferences74,
+        Domain::Mixed,
+    ] {
+        assert_eq!(
+            P::DirectRegisterResource220(true).characteristic_domain(domain),
+            matches!(
+                domain,
+                Domain::LargeReferences | Domain::LargeReferences114 | Domain::BooleanReferences74
+            )
+        );
+        assert_eq!(
+            P::DirectRegisterDimension220(true).characteristic_domain(domain),
+            matches!(
+                domain,
+                Domain::LargeReferences | Domain::BooleanReferences74
+            )
+        );
+        for profile in [
+            P::DirectRegisterResource220(false),
+            P::DirectRegisterDimension220(false),
+            P::DirectRegisterAttribute220,
+            P::RegisterResource220,
+            P::RegisterDimension220,
+        ] {
+            assert!(!profile.characteristic_domain(domain));
+        }
     }
 }
