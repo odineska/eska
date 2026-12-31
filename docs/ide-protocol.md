@@ -4152,3 +4152,5 @@ sameFamilyReferenceCombinations сообщает Enum/maxMembers:21
 конфигурации. В API 1.141 подтверждена совместимость этой границы
 и предпросмотра; новое поле протокола не требуется. Остальные
 семейства сохраняют диапазон, заданный их профилем.
+
+API 1.159: при `spreadsheetCopyRange` доступны `metadata/spreadsheetCopyRangePreview` и `metadata/spreadsheetCopyRangeApply`. Запрос `copy` содержит `source: {row,column,endRow,endColumn}` и `destination: {row,column}` с общим снимком макета; ответ возвращает `cells` с `sourceRow/sourceColumn/row/column` и новые `merges`. Запись атомарна и участвует в истории редактирования в текущей IDE-сессии. Сжатые пустые ряды `indexTo` разделяются без создания перекрывающихся записей. Запись ограничена проверенным профилем собственного макета XML 2.20.

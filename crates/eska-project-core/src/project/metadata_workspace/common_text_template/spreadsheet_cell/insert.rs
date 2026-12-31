@@ -1,9 +1,9 @@
 //! Atomic insertion of new sparse spreadsheet cells, retaining all existing XML.
 use super::structure::{BytePlan, Spelling, StructurePlan, apply_byte_edits, queue_insert};
 use super::{
-    CORE, EditError, IndexedNodes, Merge, Node, ObjectError, ObjectId, PathBuf, ProjectSession,
-    SPREADSHEET, SpreadsheetFormatPatch, children, column_scope, escape, index, indexed, invalid,
-    merge_anchor, merges, required, scalar, spreadsheet_xml, unique, unsupported,
+    CORE, EditError, Merge, Node, ObjectError, ObjectId, PathBuf, ProjectSession, SPREADSHEET,
+    SpreadsheetFormatPatch, children, column_scope, escape, index, indexed, invalid, merge_anchor,
+    merges, required, scalar, spreadsheet_xml, unique, unsupported,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt::Write as _, ops::Range};
@@ -359,12 +359,78 @@ pub(super) fn supports_layout(root: Node<'_, '_>) -> bool {
             .any(|entry| scalar(entry, "id").ok().flatten() == Some("ru"))
 }
 
-type RowCells<'a> = BTreeMap<u32, &'a NewSpreadsheetCell>;
+/// Coordinates are re-encoded by the shared sparse insertion planner. Copied
+/// bodies are borrowed only from the validated, snapshot-pinned source document.
+enum CellInput<'a> {
+    New(&'a NewSpreadsheetCell),
+    Copied { column: u32, body: &'a str },
+}
+impl CellInput<'_> {
+    fn xml(
+        &self,
+        formats: &mut FormatBuilder<'_, '_>,
+        sp: &Spelling,
+    ) -> Result<String, ObjectError> {
+        match self {
+            Self::New(cell) => cell_xml(cell, formats, sp),
+            Self::Copied { column, body } => Ok(format!(
+                "<c>{}<i>{column}</i>{}{body}{}</c>",
+                sp.line(4),
+                sp.line(4),
+                sp.line(3)
+            )),
+        }
+    }
+}
+type RowCells<'a> = BTreeMap<u32, CellInput<'a>>;
 type RowBatches<'a> = BTreeMap<u32, RowCells<'a>>;
+
+/// Designer compresses consecutive equal rows using indexTo. Interpret spans
+/// without expanding them, and refuse overlapping or reversed ranges.
+#[derive(Clone, Copy)]
+pub(super) struct RowSpan<'a, 'input> {
+    pub(super) start: u32,
+    pub(super) end: u32,
+    pub(super) entry: Node<'a, 'input>,
+    pub(super) row: Node<'a, 'input>,
+}
+pub(super) fn row_spans<'a, 'input>(
+    root: Node<'a, 'input>,
+    height: u32,
+) -> Result<Vec<RowSpan<'a, 'input>>, ObjectError> {
+    let mut result = Vec::new();
+    let mut last = None;
+    for entry in children(root, SPREADSHEET, "rowsItem") {
+        let start = index(entry, "index")?.ok_or_else(unsupported)?;
+        let end = index(entry, "indexTo")?.unwrap_or(start);
+        if end < start || end >= height || last.is_some_and(|previous| start <= previous) {
+            return Err(unsupported());
+        }
+        let row = required(entry, SPREADSHEET, "row")?;
+        result.push(RowSpan {
+            start,
+            end,
+            entry,
+            row,
+        });
+        last = Some(end);
+    }
+    Ok(result)
+}
+pub(super) fn span_at<'a, 'input>(
+    spans: &[RowSpan<'a, 'input>],
+    row: u32,
+) -> Option<RowSpan<'a, 'input>> {
+    let i = spans
+        .partition_point(|span| span.start <= row)
+        .checked_sub(1)?;
+    (row <= spans[i].end).then_some(spans[i])
+}
 
 struct InsertionPlanner<'a, 'input> {
     root: Node<'a, 'input>,
-    rows: IndexedNodes<'a, 'input>,
+    text: &'input str,
+    spans: Vec<RowSpan<'a, 'input>>,
     columns: BTreeMap<Option<u128>, u32>,
     last_columns: Option<Node<'a, 'input>>,
     row_count: u32,
@@ -376,22 +442,22 @@ struct InsertionPlanner<'a, 'input> {
 }
 
 impl<'a, 'input> InsertionPlanner<'a, 'input> {
-    fn new(root: Node<'a, 'input>, text: &str, added: usize) -> Result<Self, ObjectError> {
+    fn new(root: Node<'a, 'input>, text: &'input str, added: usize) -> Result<Self, ObjectError> {
         if !supports_layout(root) {
-            return Err(unsupported());
-        }
-        let rows = indexed(children(root, SPREADSHEET, "rowsItem"), "index", false)?;
-        let existing_count = rows.iter().try_fold(0_usize, |total, (_, entry)| {
-            let row = required(*entry, SPREADSHEET, "row")?;
-            Ok::<_, ObjectError>(total.saturating_add(children(row, SPREADSHEET, "c").count()))
-        })?;
-        if existing_count.saturating_add(added) > 50_000 {
             return Err(unsupported());
         }
         let row_count = index(root, "height")?
             .unwrap_or(0)
             .max(index(root, "vgRows")?.unwrap_or(0));
         if row_count > 100_000 {
+            return Err(unsupported());
+        }
+        let spans = row_spans(root, row_count)?;
+        let existing_count = spans
+            .iter()
+            .map(|span| children(span.row, SPREADSHEET, "c").count())
+            .fold(0usize, usize::saturating_add);
+        if existing_count.saturating_add(added) > 50_000 {
             return Err(unsupported());
         }
         let mut columns = BTreeMap::new();
@@ -418,7 +484,8 @@ impl<'a, 'input> InsertionPlanner<'a, 'input> {
         }
         Ok(Self {
             root,
-            rows,
+            text,
+            spans,
             columns,
             last_columns,
             row_count,
@@ -441,7 +508,7 @@ impl<'a, 'input> InsertionPlanner<'a, 'input> {
                 || sorted
                     .entry(cell.row)
                     .or_default()
-                    .insert(cell.column, cell)
+                    .insert(cell.column, CellInput::New(cell))
                     .is_some()
             {
                 return Err(invalid("cells", "invalid_spreadsheet_coordinate"));
@@ -450,10 +517,122 @@ impl<'a, 'input> InsertionPlanner<'a, 'input> {
         Ok(sorted)
     }
 
+    fn plan_rows(
+        &mut self,
+        batches: RowBatches<'_>,
+        materialize_tail: bool,
+    ) -> Result<(), ObjectError> {
+        // Keep the existing sparse insertion path for normal rows. Only group
+        // edits are coalesced, to avoid siblings with overlapping indexTo.
+        let mut it = batches.into_iter().peekable();
+        let mut tail = self.spans.last().map(|s| s.end);
+        while let Some((r, cells)) = it.next() {
+            if r >= self.row_count {
+                return Err(invalid("cells", "invalid_spreadsheet_coordinate"));
+            }
+            if let Some(span) = span_at(&self.spans, r).filter(|s| s.start != s.end) {
+                let mut group = vec![(r, cells)];
+                while it.peek().is_some_and(|(next, _)| *next <= span.end) {
+                    group.push(it.next().ok_or_else(unsupported)?);
+                }
+                self.split_group(span, group)?;
+            } else {
+                if materialize_tail && tail.is_some_and(|end| r > end.saturating_add(1)) {
+                    let start = tail.ok_or_else(unsupported)? + 1;
+                    let body = self.row_fragment(
+                        start,
+                        r - 1,
+                        &format!(
+                            "<row>{}<empty>true</empty>{}</row>",
+                            self.spelling.line(3),
+                            self.spelling.line(2)
+                        ),
+                    )?;
+                    let at = self.spans.last().ok_or_else(unsupported)?.entry.range().end;
+                    queue_insert(&mut self.inserts, at, &body, self.spelling.line(1), false);
+                }
+                self.plan_row(r, cells)?;
+                if tail.is_none_or(|end| r > end) {
+                    tail = Some(r);
+                }
+            }
+        }
+        Ok(())
+    }
+    fn row_fragment(&self, start: u32, end: u32, raw_row: &str) -> Result<String, ObjectError> {
+        let sp = &self.spelling;
+        let mut result = format!("<rowsItem>{}<index>{start}</index>", sp.line(2));
+        if end > start {
+            write!(result, "{}<indexTo>{end}</indexTo>", sp.line(2)).map_err(|_| unsupported())?;
+        }
+        write!(result, "{}{raw_row}{}</rowsItem>", sp.line(2), sp.line(1))
+            .map_err(|_| unsupported())?;
+        Ok(result)
+    }
+    fn split_group(
+        &mut self,
+        span: RowSpan<'a, 'input>,
+        batches: Vec<(u32, RowCells<'_>)>,
+    ) -> Result<(), ObjectError> {
+        let row = span.row;
+        if span.entry.attributes().len() != 0
+            || span.entry.children().filter(Node::is_element).any(|n| {
+                n.tag_name().namespace() != Some(SPREADSHEET)
+                    || !matches!(n.tag_name().name(), "index" | "indexTo" | "row")
+            })
+            || row.attributes().len() != 0
+            || row.children().filter(Node::is_element).any(|n| {
+                n.tag_name().namespace() != Some(SPREADSHEET)
+                    || !matches!(n.tag_name().name(), "empty" | "columnsID" | "formatIndex")
+            })
+        {
+            return Err(unsupported());
+        }
+        let empty = required(row, SPREADSHEET, "empty")?;
+        if empty.text() != Some("true") || empty.attributes().len() != 0 {
+            return Err(unsupported());
+        }
+        let scope = column_scope(row, "columnsID")?;
+        let width = *self.columns.get(&scope).ok_or_else(unsupported)?;
+        let raw = &self.text[row.range()];
+        let range = empty.range();
+        let offset = row.range().start;
+        let mut start = span.start;
+        let mut pieces = Vec::new();
+        for (r, cells) in batches {
+            if width > 4096 || cells.keys().any(|c| *c >= width) {
+                return Err(invalid("cells", "invalid_spreadsheet_coordinate"));
+            }
+            if r > start {
+                pieces.push(self.row_fragment(start, r - 1, raw)?);
+            }
+            let mut content = String::new();
+            for cell in cells.values() {
+                if !content.is_empty() {
+                    content.push_str(self.spelling.line(3));
+                }
+                content.push_str(&cell.xml(&mut self.formats, &self.spelling)?);
+            }
+            let new_row = format!(
+                "{}{content}{}",
+                &raw[..range.start - offset],
+                &raw[range.end - offset..]
+            );
+            pieces.push(self.row_fragment(r, r, &new_row)?);
+            start = r + 1;
+        }
+        if start <= span.end {
+            pieces.push(self.row_fragment(start, span.end, raw)?);
+        }
+        self.edits
+            .push((span.entry.range(), pieces.join(self.spelling.line(1))));
+        Ok(())
+    }
+
     fn plan_row(&mut self, r: u32, cells: RowCells<'_>) -> Result<(), ObjectError> {
-        let position = self.rows.binary_search_by_key(&r, |(index, _)| *index);
+        let position = self.spans.binary_search_by_key(&r, |span| span.start);
         let existing = if let Ok(i) = position {
-            Some(required(self.rows[i].1, SPREADSHEET, "row")?)
+            Some(self.spans[i].row)
         } else {
             None
         };
@@ -496,7 +675,7 @@ impl<'a, 'input> InsertionPlanner<'a, 'input> {
                 if !body.is_empty() {
                     body.push_str(self.spelling.line(3));
                 }
-                body.push_str(&cell_xml(cell, &mut self.formats, &self.spelling)?);
+                body.push_str(&cell.xml(&mut self.formats, &self.spelling)?);
             }
             self.edits.push((empty.range(), body));
             return Ok(());
@@ -511,7 +690,7 @@ impl<'a, 'input> InsertionPlanner<'a, 'input> {
             queue_insert(
                 &mut self.inserts,
                 at,
-                &cell_xml(cell, &mut self.formats, &self.spelling)?,
+                &cell.xml(&mut self.formats, &self.spelling)?,
                 self.spelling.line(3),
                 pos < present.len(),
             );
@@ -528,15 +707,15 @@ impl<'a, 'input> InsertionPlanner<'a, 'input> {
         );
         for cell in cells.values() {
             body.push_str(sp.line(3));
-            body.push_str(&cell_xml(cell, &mut self.formats, sp)?);
+            body.push_str(&cell.xml(&mut self.formats, sp)?);
         }
         write!(body, "{}</row>{}</rowsItem>", sp.line(2), sp.line(1)).map_err(|_| unsupported())?;
-        let at = if let Some((_, next)) = self.rows.get(pos) {
-            next.range().start
+        let at = if let Some(next) = self.spans.get(pos) {
+            next.entry.range().start
         } else {
-            self.rows
+            self.spans
                 .last()
-                .map(|(_, n)| *n)
+                .map(|span| span.entry)
                 .or(self.last_columns)
                 .ok_or_else(unsupported)?
                 .range()
@@ -547,7 +726,7 @@ impl<'a, 'input> InsertionPlanner<'a, 'input> {
             at,
             &body,
             sp.line(1),
-            pos < self.rows.len(),
+            pos < self.spans.len(),
         );
         Ok(())
     }
@@ -572,6 +751,14 @@ impl<'a, 'input> InsertionPlanner<'a, 'input> {
         // Reusing an existing format doesn't require this second bounded traversal.
         if self.formats.added_count > 0 {
             verify_format_references(self.root, self.formats.formats.len())?;
+        }
+        // An insertion immediately before a split row group shares its original
+        // start offset. Fold it into that replacement instead of ambiguous edits.
+        for (range, body) in &mut self.edits {
+            if let Some(mut prefix) = self.inserts.remove(&range.start) {
+                prefix.push_str(body);
+                *body = prefix;
+            }
         }
         self.edits
             .extend(self.inserts.into_iter().map(|(at, body)| (at..at, body)));
@@ -603,6 +790,39 @@ pub(super) fn verify_format_references(
     Ok(())
 }
 
+/// Insert approved native cell bodies through exactly the same sparse-row algorithm.
+/// The calling copy planner validates the entire source and destination rectangles,
+/// including merge intersections, before reaching this internal function.
+pub(super) fn prepare_copied_cells(
+    bytes: &[u8],
+    root: Node<'_, '_>,
+    text: &str,
+    cells: BTreeMap<u32, BTreeMap<u32, &str>>,
+    additional_edits: Vec<(Range<usize>, String)>,
+) -> Result<BytePlan, ObjectError> {
+    let added = cells.values().map(BTreeMap::len).sum::<usize>();
+    if added == 0 || added > MAX_BATCH {
+        return Err(invalid("copyRange", "invalid_spreadsheet_batch"));
+    }
+    let mut plan = InsertionPlanner::new(root, text, added)?;
+    let mut batches = BTreeMap::new();
+    for (r, cells) in cells {
+        if r >= plan.row_count || cells.keys().any(|c| !merge_anchor(&plan.merged, r, *c)) {
+            return Err(invalid("copyRange", "invalid_spreadsheet_coordinate"));
+        }
+        batches.insert(
+            r,
+            cells
+                .into_iter()
+                .map(|(column, body)| (column, CellInput::Copied { column, body }))
+                .collect(),
+        );
+    }
+    plan.plan_rows(batches, true)?;
+    plan.edits.extend(additional_edits);
+    plan.finish(bytes)
+}
+
 fn prepare_insert(bytes: &[u8], request: &[NewSpreadsheetCell]) -> Result<BytePlan, ObjectError> {
     if request.is_empty()
         || request.len() > MAX_BATCH
@@ -617,9 +837,8 @@ fn prepare_insert(bytes: &[u8], request: &[NewSpreadsheetCell]) -> Result<BytePl
     let text = std::str::from_utf8(bytes).map_err(|_| EditError::InvalidXml)?;
     let doc = spreadsheet_xml(text)?;
     let mut plan = InsertionPlanner::new(doc.root_element(), text, request.len())?;
-    for (r, cells) in plan.sort(request)? {
-        plan.plan_row(r, cells)?;
-    }
+    let batches = plan.sort(request)?;
+    plan.plan_rows(batches, false)?;
     plan.finish(bytes)
 }
 
@@ -720,6 +939,23 @@ mod tests {
             }
         }
         result
+    }
+
+    #[test]
+    fn ordinary_insertion_splits_a_compressed_empty_group_once() {
+        let input = BLANK.replace("<index>0</index>", "<index>0</index><indexTo>5</indexTo>");
+        let result =
+            prepare_insert(input.as_bytes(), &[text(1, 0, "one"), text(3, 0, "three")]).unwrap();
+        let doc = spreadsheet_xml(std::str::from_utf8(&result).unwrap()).unwrap();
+        let spans = row_spans(doc.root_element(), 10).unwrap();
+        assert_eq!(
+            spans.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(),
+            vec![(0, 0), (1, 1), (2, 2), (3, 3), (4, 5)]
+        );
+        assert_eq!(
+            coords(&result).iter().map(|v| v.0).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
     }
 
     #[test]

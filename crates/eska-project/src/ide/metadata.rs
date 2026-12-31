@@ -40,6 +40,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/spreadsheetInsertApply"
                 | "metadata/spreadsheetReplaceTextApply"
                 | "metadata/spreadsheetPaintFormatApply"
+                | "metadata/spreadsheetCopyRangeApply"
                 | "metadata/spreadsheetRenameLayoutApply"
                 | "metadata/spreadsheetHistoryApply"
                 | "metadata/spreadsheetDrawingsApply"
@@ -77,10 +78,12 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetDiagnostics"
             | "metadata/spreadsheetReplaceTextPreview"
             | "metadata/spreadsheetPaintFormatPreview"
+            | "metadata/spreadsheetCopyRangePreview"
             | "metadata/spreadsheetRenameLayoutPreview"
             | "metadata/spreadsheetHistoryPreview"
             | "metadata/spreadsheetReplaceTextApply"
             | "metadata/spreadsheetPaintFormatApply"
+            | "metadata/spreadsheetCopyRangeApply"
             | "metadata/spreadsheetRenameLayoutApply"
             | "metadata/spreadsheetHistoryApply"
             | "metadata/spreadsheetDrawingsPreview"
@@ -427,6 +430,7 @@ fn spreadsheet_minor(method: &str) -> Option<u32> {
         "metadata/spreadsheetDiagnostics" => Some(154),
         "metadata/spreadsheetReferences" => Some(153),
         "metadata/spreadsheetHistoryPreview" | "metadata/spreadsheetHistoryApply" => Some(157),
+        "metadata/spreadsheetCopyRangePreview" | "metadata/spreadsheetCopyRangeApply" => Some(159),
         "metadata/spreadsheetRenameLayoutPreview" | "metadata/spreadsheetRenameLayoutApply" => {
             Some(158)
         }
@@ -1003,6 +1007,7 @@ fn metadata_request(
         | "metadata/spreadsheetInsertPreview"
         | "metadata/spreadsheetReplaceTextPreview"
         | "metadata/spreadsheetPaintFormatPreview"
+        | "metadata/spreadsheetCopyRangePreview"
         | "metadata/spreadsheetRenameLayoutPreview"
         | "metadata/spreadsheetHistoryPreview"
         | "metadata/spreadsheetDrawingsPreview"
@@ -1019,6 +1024,7 @@ fn metadata_request(
         | "metadata/spreadsheetInsertApply"
         | "metadata/spreadsheetReplaceTextApply"
         | "metadata/spreadsheetPaintFormatApply"
+        | "metadata/spreadsheetCopyRangeApply"
         | "metadata/spreadsheetRenameLayoutApply"
         | "metadata/spreadsheetHistoryApply"
         | "metadata/spreadsheetDrawingsApply"
@@ -1120,6 +1126,9 @@ fn spreadsheet_mutation(
         }
         "metadata/spreadsheetHistoryApply" | "metadata/spreadsheetHistoryPreview" => {
             spreadsheet_history(project, args, apply)
+        }
+        "metadata/spreadsheetCopyRangeApply" | "metadata/spreadsheetCopyRangePreview" => {
+            spreadsheet_copy_range(project, args, apply)
         }
         "metadata/spreadsheetRenameLayoutApply" | "metadata/spreadsheetRenameLayoutPreview" => {
             spreadsheet_rename_layout(project, args, apply)
@@ -2430,6 +2439,41 @@ pub fn spreadsheet_rename_layout(
     };
     let result = project
         .rename_spreadsheet_layout(&id, snapshot, &request, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+pub fn spreadsheet_copy_range(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::CopyRangeRequest;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let request: CopyRangeRequest = params::decode(&args["copy"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .copy_spreadsheet_range(&id, snapshot, &request, output)
         .map_err(super::authoring::object_failure)?;
     let mut value = json!(result);
     value["paths"] = json!(

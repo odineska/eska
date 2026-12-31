@@ -245,6 +245,7 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
                 && offered.contains(&json!("replaceText"))
                 && offered.contains(&json!("paintFormat"))
                 && offered.contains(&json!("renameLayout"))
+                && offered.contains(&json!("copyRange"))
         );
     }
 }
@@ -336,6 +337,7 @@ fn spreadsheet_insert_tools_build_typed_sparse_cells_from_blank() {
             "text",
             "format",
             "insertCells",
+            "copyRange",
             "defineStyles",
             "configureGeometry",
             "editRegions",
@@ -1071,4 +1073,129 @@ fn spreadsheet_rename_layout_reviews_bsl_impact_and_never_writes_code() {
     );
     assert_eq!(fs::read_to_string(&module).unwrap(), source);
     edit(root, "metadata.spreadsheet_apply", &req, true, false);
+}
+
+fn assert_live_copy_schema(overview: &Value) {
+    // Static catalogue stays compact; live nested schemas retain exact requirements.
+    for (op, field, keys) in [
+        (
+            "defineStyles",
+            "styles",
+            json!(["fonts", "lines", "formats"]),
+        ),
+        (
+            "configureGeometry",
+            "geometry",
+            json!(["columnSets", "rows"]),
+        ),
+        (
+            "editRegions",
+            "regions",
+            json!(["areas", "merges", "removeAreas", "unmerge"]),
+        ),
+        (
+            "defineDrawings",
+            "drawings",
+            json!(["pictures", "drawings"]),
+        ),
+    ] {
+        let live = overview["result"]["requestSchemas"]["preview"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["properties"]["operation"]["const"] == op)
+            .unwrap();
+        assert_eq!(live["properties"][field]["required"], keys);
+    }
+    let branch = overview["result"]["requestSchemas"]["preview"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["properties"]["operation"]["const"] == "copyRange")
+        .unwrap();
+    assert_eq!(branch["properties"]["copy"]["additionalProperties"], false);
+    assert_eq!(
+        branch["properties"]["copy"]["properties"]["source"]["additionalProperties"],
+        false
+    );
+}
+
+#[test]
+fn spreadsheet_copy_range_preserves_typed_cells_merges_and_requires_review() {
+    let (dir, _) = fixture();
+    let root = &dir.0;
+    let mut create =
+        json!({"schemaVersion":1,"spec":{"name":"CopyAI","rows":10,"columns":8,"language":"ru"}});
+    let p = edit(
+        root,
+        "metadata.spreadsheet_create_preview",
+        &create,
+        false,
+        true,
+    );
+    create["prepared"] = p["result"]["prepared"].clone();
+    edit(
+        root,
+        "metadata.spreadsheet_create_apply",
+        &create,
+        true,
+        true,
+    );
+    let id = "common-template:CopyAI";
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"overview"}),
+        true,
+    );
+    assert_live_copy_schema(&overview);
+    let mut insert = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"insertCells","cells":[{"row":0,"column":0,"content":{"kind":"text","text":"Заголовок"}},{"row":0,"column":2,"content":{"kind":"parameter","name":"Товар","detailParameter":"Номенклатура"}},{"row":0,"column":3,"content":{"kind":"template","text":"Счёт [Номер]"}},{"row":0,"column":4,"content":{"kind":"styleOnly"},"patch":{"backColor":"#DCEBFA"}}]});
+    let p = edit(root, "metadata.spreadsheet_preview", &insert, false, true);
+    insert["outputSnapshot"] = p["result"]["outputSnapshot"].clone();
+    let a = edit(root, "metadata.spreadsheet_apply", &insert, true, true);
+    let mut merge = json!({"schemaVersion":1,"objectId":id,"snapshot":a["result"]["resultSnapshot"],"operation":"editRegions","regions":{"areas":[],"merges":[{"row":0,"column":0,"endRow":0,"endColumn":1}],"removeAreas":[],"unmerge":[]}});
+    let p = edit(root, "metadata.spreadsheet_preview", &merge, false, true);
+    merge["outputSnapshot"] = p["result"]["outputSnapshot"].clone();
+    let a = edit(root, "metadata.spreadsheet_apply", &merge, true, true);
+    let before = property_sample::files(&root.join("src"));
+    let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":a["result"]["resultSnapshot"],"operation":"copyRange","copy":{"source":{"row":0,"column":0,"endRow":0,"endColumn":4},"destination":{"row":4,"column":0}}});
+    let plan = edit(root, "metadata.spreadsheet_preview", &req, false, true);
+    assert_eq!(plan["result"]["cells"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        plan["result"]["merges"],
+        json!([{"row":4,"column":0,"endRow":4,"endColumn":1}])
+    );
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    req["outputSnapshot"] = plan["result"]["outputSnapshot"].clone();
+    edit(root, "metadata.spreadsheet_apply", &req, false, false);
+    let mut wrong = req.clone();
+    wrong["copy"]["destination"]["row"] = json!(5);
+    edit(root, "metadata.spreadsheet_apply", &wrong, true, false);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    let a = edit(root, "metadata.spreadsheet_apply", &req, true, true);
+    assert_eq!(
+        a["result"]["resultSnapshot"],
+        plan["result"]["resultSnapshot"]
+    );
+    let cells = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"cells","snapshot":a["result"]["resultSnapshot"]}),
+        true,
+    );
+    assert_eq!(cells["result"]["total"], 8);
+    assert_eq!(
+        cells["result"]["items"][5]["cell"]["detailParameter"],
+        "Номенклатура"
+    );
+    assert_eq!(
+        cells["result"]["items"][6]["cell"]["texts"]["ru"],
+        "Счёт [Номер]"
+    );
+    assert_eq!(
+        cells["result"]["items"][3]["cell"]["format"],
+        cells["result"]["items"][7]["cell"]["format"]
+    );
+    edit(root, "metadata.spreadsheet_apply", &req, true, false);
+    req["snapshot"] = a["result"]["resultSnapshot"].clone();
+    req.as_object_mut().unwrap().remove("outputSnapshot");
+    edit(root, "metadata.spreadsheet_preview", &req, false, false);
 }

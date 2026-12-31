@@ -53,7 +53,7 @@ printf '%s\n' '{"limit":5}' | eska tools call metadata.list
 | Задача | Чтение (`read`) | Проверка (`preview`) | Запись (`write`) |
 | --- | --- | --- | --- |
 | Найти объекты | `metadata.list` | — | — |
-| Читать, изменять и заполнять [табличный макет](tools-preview-apply.md#табличные-макеты-печатных-форм) | `metadata.spreadsheet_read` | `metadata.spreadsheet_preview` | `metadata.spreadsheet_apply` |
+| Читать, изменять, заполнять и копировать диапазоны [табличного макета](tools-preview-apply.md#табличные-макеты-печатных-форм) | `metadata.spreadsheet_read` | `metadata.spreadsheet_preview` | `metadata.spreadsheet_apply` |
 | [Сравнить два табличных макета](tools-preview-apply.md#сравнение-табличных-макетов) | `metadata.spreadsheet_compare` | — | — |
 | Создать пустой табличный макет | — | `metadata.spreadsheet_create_preview` | `metadata.spreadsheet_create_apply` |
 | Изменить [прямые права одной роли](tools-preview-apply.md#прямые-права-одной-роли) | `metadata.role_rights` | `metadata.role_rights_preview` | `metadata.role_rights_apply` |

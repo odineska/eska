@@ -13,14 +13,15 @@ pub use style_color::{StyleColorEdit, StyleColorOverride, StyleOverrideKind, Sty
 mod spreadsheet_cell;
 pub(super) use spreadsheet_cell::SavedSpreadsheetEdit;
 pub use spreadsheet_cell::{
-    DrawingBookRequest, GeometryRequest, InsertedCellAddress, InspectionRange, InspectionView,
-    LayoutRenameKind, LayoutRenameReceipt, LayoutRenameRequest, NewCellContent, NewSpreadsheetCell,
-    PaintFormatReceipt, PaintFormatRequest, PaintedCell, RegionsRequest, RenameLocation,
-    RenamedOccurrence, ReplaceRange, ReplaceTextReceipt, ReplaceTextRequest, ReplacedCell,
-    SpreadsheetCellAddress, SpreadsheetCellChange, SpreadsheetCellCursor, SpreadsheetCellEdit,
-    SpreadsheetCellPage, SpreadsheetCellState, SpreadsheetChangeKind, SpreadsheetColumnSetChange,
-    SpreadsheetComparison, SpreadsheetComparisonPage, SpreadsheetComparisonQuery,
-    SpreadsheetComparisonView, SpreadsheetDrawingChange, SpreadsheetDrawingEdit,
+    CopiedCell, CopyRangeReceipt, CopyRangeRequest, DrawingBookRequest, GeometryRequest,
+    InsertedCellAddress, InspectionRange, InspectionView, LayoutRenameKind, LayoutRenameReceipt,
+    LayoutRenameRequest, NewCellContent, NewSpreadsheetCell, PaintFormatReceipt,
+    PaintFormatRequest, PaintedCell, RegionsRequest, RenameLocation, RenamedOccurrence,
+    ReplaceRange, ReplaceTextReceipt, ReplaceTextRequest, ReplacedCell, SpreadsheetCellAddress,
+    SpreadsheetCellChange, SpreadsheetCellCursor, SpreadsheetCellEdit, SpreadsheetCellPage,
+    SpreadsheetCellState, SpreadsheetChangeKind, SpreadsheetColumnSetChange, SpreadsheetComparison,
+    SpreadsheetComparisonPage, SpreadsheetComparisonQuery, SpreadsheetComparisonView,
+    SpreadsheetCopyRangeEdit, SpreadsheetDrawingChange, SpreadsheetDrawingEdit,
     SpreadsheetFormatEdit, SpreadsheetFormatPatch, SpreadsheetGeometryEdit, SpreadsheetHistory,
     SpreadsheetHistoryEdit, SpreadsheetInsertEdit, SpreadsheetInspection,
     SpreadsheetInspectionQuery, SpreadsheetLayout, SpreadsheetPaintFormatEdit, SpreadsheetPictures,

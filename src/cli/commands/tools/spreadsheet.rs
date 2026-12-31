@@ -56,8 +56,9 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
               {"properties":{"operation":{"const":"replaceText"}},"required":["cells","matchedCells","occurrences","skippedCells","skippedOccurrences","unchangedCells","unexaminedCells"]},
               {"properties":{"operation":{"const":"paintFormat"}},"required":["sourceFormat","cells","skippedCells","missingCells","unchangedCells","addedFormats"]},
               {"properties":{"operation":{"const":"renameLayout"}},"required":["occurrences","total","codeUnchanged"]},
+              {"properties":{"operation":{"const":"copyRange"}},"required":["cells","merges"]},
               {"properties":{"operation":{"enum":["text","format"]}},"required":["cell","before","after"]}],
-            "properties":{"objectId":{"type":"string"},"operation":{},"columnSetIds":{"type":"object"},"changedColumnRecords":{"type":"integer"},"changedRows":{"type":"integer"},"defaultChanged":{"type":"boolean"},"fontIds":{"type":"object"},"lineIds":{"type":"object"},"formatIds":{"type":"object"},"cells":{"type":"array"},"inserted":{"type":"integer"},
+            "properties":{"objectId":{"type":"string"},"columnSetIds":{"type":"object"},"changedColumnRecords":{"type":"integer"},"changedRows":{"type":"integer"},"defaultChanged":{"type":"boolean"},"fontIds":{"type":"object"},"lineIds":{"type":"object"},"formatIds":{"type":"object"},"cells":{"type":"array"},"inserted":{"type":"integer"},
               "cell":{"type":"object"},"snapshot":snapshot(),"outputSnapshot":snapshot(),
               "resultSnapshot":snapshot(),"changed":{"type":"boolean"},"paths":{"type":"array"}}}}});
         descriptor["workflow"] = json!({
@@ -461,6 +462,7 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
         Some("replaceText") => return valid_replace_response(request, result),
         Some("paintFormat") => return valid_paint_response(request, result),
         Some("renameLayout") => return valid_rename_layout_response(request, result),
+        Some("copyRange") => return valid_copy_range_response(request, result),
         Some("defineDrawings") => return valid_drawings_response(request, result),
         Some("editRegions") => return valid_regions_response(request, result),
         Some("configureGeometry") => return valid_geometry_response(request, result),
@@ -496,6 +498,90 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
             }
         })
     }) && result["before"].is_object()
+}
+
+fn valid_copy_range_response(request: &Value, result: &Value) -> bool {
+    let source = &request["copy"]["source"];
+    let dest = &request["copy"]["destination"];
+    let (Some(sr), Some(sc), Some(er), Some(ec), Some(dr), Some(dc), Some(cells), Some(merges)) = (
+        source["row"].as_u64(),
+        source["column"].as_u64(),
+        source["endRow"].as_u64(),
+        source["endColumn"].as_u64(),
+        dest["row"].as_u64(),
+        dest["column"].as_u64(),
+        result["cells"].as_array(),
+        result["merges"].as_array(),
+    ) else {
+        return false;
+    };
+    if sr > er
+        || sc > ec
+        || er >= 100_000
+        || ec >= 4096
+        || dr >= 100_000
+        || dc >= 4096
+        || (er - sr + 1).saturating_mul(ec - sc + 1) > 512
+        || cells.is_empty()
+        || cells.len() > 512
+        || merges.len() > 256
+        || result["changed"] != true
+    {
+        return false;
+    }
+    let (tr, tc) = (dr + er - sr, dc + ec - sc);
+    if tr >= 100_000 || tc >= 4096 || (sr <= tr && dr <= er && sc <= tc && dc <= ec) {
+        return false;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for cell in cells {
+        let (Some(r), Some(c), Some(y), Some(x)) = (
+            cell["sourceRow"].as_u64(),
+            cell["sourceColumn"].as_u64(),
+            cell["row"].as_u64(),
+            cell["column"].as_u64(),
+        ) else {
+            return false;
+        };
+        if cell.as_object().is_none_or(|o| o.len() != 4)
+            || r < sr
+            || r > er
+            || c < sc
+            || c > ec
+            || y != dr + r - sr
+            || x != dc + c - sc
+            || !seen.insert((r, c))
+        {
+            return false;
+        }
+    }
+    let mut rects = Vec::new();
+    for merge in merges {
+        let (Some(r), Some(c), Some(y), Some(x)) = (
+            merge["row"].as_u64(),
+            merge["column"].as_u64(),
+            merge["endRow"].as_u64(),
+            merge["endColumn"].as_u64(),
+        ) else {
+            return false;
+        };
+        if merge.as_object().is_none_or(|o| o.len() != 4)
+            || r < dr
+            || c < dc
+            || y > tr
+            || x > tc
+            || r > y
+            || c > x
+            || (r == y && c == x)
+            || rects
+                .iter()
+                .any(|&(a, b, d, e)| r <= d && a <= y && c <= e && b <= x)
+        {
+            return false;
+        }
+        rects.push((r, c, y, x));
+    }
+    true
 }
 
 fn valid_rename_layout_response(request: &Value, result: &Value) -> bool {

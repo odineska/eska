@@ -215,6 +215,9 @@ impl Server {
     }
 
     fn spreadsheet_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 159 && self.property_editing {
+            capabilities["spreadsheetCopyRange"] = json!(true);
+        }
         if self.client_minor >= 158 && self.property_editing {
             capabilities["spreadsheetRenameLayout"] = json!(true);
         }

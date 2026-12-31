@@ -1901,3 +1901,75 @@ fn spreadsheet_rename_negotiates_158_and_replays_exact_history() {
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_copy_negotiates_159_and_replays_exact_history() {
+    for (kind, minor, writable) in [
+        (None, 158, true),
+        (None, 159, false),
+        (None, 159, true),
+        (Some("Document"), 159, true),
+        (Some("Report"), 159, true),
+        (Some("DataProcessor"), 159, true),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("copy-range");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, kind, "2.20");
+        let original = "<document xmlns='http://v8.1c.ru/8.2/data/spreadsheet' xmlns:v8='http://v8.1c.ru/8.1/data/core'><languageSettings><currentLanguage>ru</currentLanguage><languageInfo><id>ru</id></languageInfo></languageSettings><columns><size>4</size></columns><height>6</height><rowsItem><index>0</index><row><c><c><f>1</f><parameter>Сумма</parameter><detailParameter>Деталь</detailParameter></c></c><c><c><f>2</f><tl><v8:item><v8:lang>ru</v8:lang><v8:content>[Сумма]</v8:content></v8:item></tl></c></c></row></rowsItem><rowsItem><index>1</index><indexTo>3</indexTo><row><empty>true</empty></row></rowsItem><merge><r>0</r><c>1</c><w>1</w></merge><format><fillType>Parameter</fillType></format><format><fillType>Template</fillType></format></document>";
+        fs::write(&payload, original).unwrap();
+        let id = match kind {
+            Some("Document") => "document:Notice/template:Sheet",
+            Some("Report") => "report:Notice/template:Sheet",
+            Some("DataProcessor") => "data-processor:Notice/template:Sheet",
+            _ => "common-template:Sheet",
+        };
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"copy-range-test","version":"1"},"allowPropertyEdits":writable}));
+        let allowed = minor >= 159 && writable;
+        assert_eq!(
+            hello["capabilities"]["spreadsheetCopyRange"] == true,
+            allowed
+        );
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let context = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":id});
+        let layout = client.request("metadata/spreadsheetLayout", &context);
+        let mut args = context.clone();
+        args["snapshot"] = layout["snapshot"].clone();
+        args["copy"] = json!({"source":{"row":0,"column":0,"endRow":0,"endColumn":2},"destination":{"row":2,"column":0}});
+        let response = client.response("metadata/spreadsheetCopyRangePreview", &args);
+        if !allowed {
+            assert!(response["error"].is_object());
+            assert_eq!(fs::read_to_string(&payload).unwrap(), original);
+            client.finish();
+            continue;
+        }
+        let plan = &response["result"];
+        assert_eq!(plan["cells"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            plan["merges"],
+            json!([{"row":2,"column":1,"endRow":2,"endColumn":2}])
+        );
+        assert_eq!(fs::read_to_string(&payload).unwrap(), original);
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(client.response("metadata/spreadsheetCopyRangeApply", &args)["error"].is_object());
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let result = client.request("metadata/spreadsheetCopyRangeApply", &args);
+        assert_eq!(result["resultSnapshot"], plan["resultSnapshot"]);
+        let actual = fs::read_to_string(&payload).unwrap();
+        assert_eq!(actual.matches("<parameter>Сумма</parameter>").count(), 2);
+        assert!(!actual.contains("<indexTo>3</indexTo>"));
+        assert!(actual.contains("<merge><r>2</r><c>1</c><w>1</w></merge>"));
+        let mut replay = context;
+        replay["generation"] = result["generation"].clone();
+        replay["snapshot"] = result["resultSnapshot"].clone();
+        replay["direction"] = json!("undo");
+        let undo = client.request("metadata/spreadsheetHistoryPreview", &replay);
+        replay["outputSnapshot"] = undo["outputSnapshot"].clone();
+        let undone = client.request("metadata/spreadsheetHistoryApply", &replay);
+        assert_eq!(undone["resultSnapshot"], layout["snapshot"]);
+        assert_eq!(fs::read_to_string(&payload).unwrap(), original);
+        client.finish();
+    }
+}

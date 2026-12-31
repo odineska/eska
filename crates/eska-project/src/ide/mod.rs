@@ -17,9 +17,10 @@ pub(crate) use spreadsheet_compare::{spreadsheet_captured_pictures, spreadsheet_
 mod framing;
 mod metadata;
 pub(crate) use metadata::{
-    spreadsheet_cell, spreadsheet_cells, spreadsheet_create, spreadsheet_drawings,
-    spreadsheet_format, spreadsheet_geometry, spreadsheet_insert, spreadsheet_paint_format,
-    spreadsheet_regions, spreadsheet_rename_layout, spreadsheet_replace_text, spreadsheet_styles,
+    spreadsheet_cell, spreadsheet_cells, spreadsheet_copy_range, spreadsheet_create,
+    spreadsheet_drawings, spreadsheet_format, spreadsheet_geometry, spreadsheet_insert,
+    spreadsheet_paint_format, spreadsheet_regions, spreadsheet_rename_layout,
+    spreadsheet_replace_text, spreadsheet_styles,
 };
 mod params;
 mod property_presentation;
@@ -31,7 +32,7 @@ mod runtime;
 mod server;
 mod source_labels;
 
-pub(crate) const API_MINOR: u32 = 158;
+pub(crate) const API_MINOR: u32 = 159;
 const CHARACTERISTIC_VALUE_MINOR: u32 = 143;
 const LARGE_DOCUMENT_DIMENSION_MINOR: u32 = 142;
 const REFERENCE_NUMBER_MINOR: u32 = 141;
