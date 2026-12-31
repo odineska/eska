@@ -168,6 +168,8 @@ struct Scan {
     modules: usize,
     skipped: usize,
     scanned_bytes: u64,
+    // Account for actual IO even for files that cannot be lexed.
+    read_bytes: u64,
     bounded: bool,
     buffer: Vec<u8>,
 }
@@ -181,6 +183,7 @@ impl Scan {
             modules: 0,
             skipped: 0,
             scanned_bytes: 0,
+            read_bytes: 0,
             bounded: false,
             buffer: Vec::new(),
         }
@@ -203,16 +206,25 @@ impl Scan {
             self.skipped += 1;
             return;
         }
-        if self.scanned_bytes.saturating_add(metadata.len()) > MAX_SCAN_BYTES {
+        let remaining = MAX_SCAN_BYTES.saturating_sub(self.read_bytes);
+        if metadata.len() > remaining {
             self.bounded = true;
             return;
         }
         self.buffer.clear();
-        if fs::File::open(&full)
-            .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut self.buffer))
-            .is_err()
-            || self.buffer.len() as u64 > MAX_FILE_BYTES
-        {
+        // Metadata can be stale if a module grows while it is being read.
+        // One extra byte detects truncation instead of lexing a partial module.
+        let read = fs::File::open(&full).and_then(|file| {
+            file.take(MAX_FILE_BYTES.min(remaining) + 1)
+                .read_to_end(&mut self.buffer)
+        });
+        let actual = self.buffer.len() as u64;
+        self.read_bytes += actual;
+        if actual > remaining {
+            self.bounded = true;
+            return;
+        }
+        if read.is_err() || actual > MAX_FILE_BYTES {
             self.skipped += 1;
             return;
         }
@@ -255,6 +267,7 @@ impl Scan {
         self.modules + self.skipped >= MAX_MODULES
             || start.elapsed() >= MAX_SCAN_TIME
             || self.total >= MAX_RESULTS
+            || self.read_bytes >= MAX_SCAN_BYTES
     }
     fn walk(
         &mut self,
@@ -416,6 +429,40 @@ mod tests {
         }
         assert!(!Matcher::new("Шапка").contains("НеШафка"));
     }
+    #[test]
+    fn unreadable_modules_also_consume_the_io_budget() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("bad.bsl"), [0xff, 0xfe]).unwrap();
+        fs::write(root.path().join("next.bsl"), b"abc").unwrap();
+        let mut scan = Scan::new(0, 8);
+        scan.read_bytes = MAX_SCAN_BYTES - 4;
+        let template = Matcher::new("Template");
+        let name = Matcher::new("Header");
+        let kind = LayoutReferenceKind::Area;
+        scan.file(
+            root.path(),
+            Path::new("bad.bsl"),
+            None,
+            &template,
+            kind,
+            &name,
+        );
+        assert_eq!(scan.read_bytes, MAX_SCAN_BYTES - 2);
+        assert_eq!(scan.scanned_bytes, 0);
+        assert_eq!(scan.skipped, 1);
+        scan.file(
+            root.path(),
+            Path::new("next.bsl"),
+            None,
+            &template,
+            kind,
+            &name,
+        );
+        assert!(scan.bounded);
+        assert_eq!(scan.modules, 0);
+        assert_eq!(scan.read_bytes, MAX_SCAN_BYTES - 2);
+    }
+
     #[test]
     fn fast_anchors_cover_every_case_equivalent() {
         let safe: Vec<_> = (0..=0x7f)

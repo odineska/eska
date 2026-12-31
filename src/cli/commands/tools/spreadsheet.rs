@@ -123,6 +123,43 @@ fn valid_reference_page(request: &Value, result: &Value) -> bool {
         })
 }
 
+// A bounded page must identify the requested cursor as well as the view.
+fn valid_page(request: &Value, result: &Value) -> bool {
+    let offset = request["offset"].as_u64().unwrap_or(0);
+    let limit = request["limit"].as_u64().unwrap_or(64);
+    let Some(total) = result["total"].as_u64() else {
+        return false;
+    };
+    let Some(items) = result["items"].as_array() else {
+        return false;
+    };
+    let count = items.len() as u64;
+    let Some(end) = offset.checked_add(count) else {
+        return false;
+    };
+    if result["offset"].as_u64() != Some(offset)
+        || count > limit
+        || count != total.saturating_sub(offset).min(limit)
+    {
+        return false;
+    }
+    match result.get("nextOffset") {
+        Some(next) if end < total => next.as_u64() == Some(end),
+        Some(next) => next.is_null(),
+        None => false,
+    }
+}
+
+fn valid_edit_receipt(result: &Value) -> bool {
+    let Some(changed) = result["changed"].as_bool() else {
+        return false;
+    };
+    result["paths"]
+        .as_array()
+        .is_some_and(|paths| paths.len() == usize::from(changed))
+        && changed == (result["resultSnapshot"] != result["snapshot"])
+}
+
 fn digest(value: &Value) -> bool {
     value.as_str().is_some_and(|v| {
         v.len() == 64
@@ -174,17 +211,13 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
         if request["view"] == "references" && !valid_reference_page(request, result) {
             return false;
         }
-        return result["items"]
-            .as_array()
-            .is_some_and(|items| items.len() as u64 <= request["limit"].as_u64().unwrap_or(64))
-            && result["total"].is_u64()
-            && result.get("nextOffset").is_some();
+        return valid_page(request, result);
     }
     if result["operation"] != request["operation"]
         || (request["operation"] != "insertCells" && result["cell"] != request["cell"])
         || !digest(&result["outputSnapshot"])
         || !digest(&result["resultSnapshot"])
-        || !result["changed"].is_boolean()
+        || !valid_edit_receipt(result)
         || name == APPLY && result["outputSnapshot"] != request["outputSnapshot"]
     {
         return false;
@@ -421,5 +454,60 @@ fn valid_creation(name: &str, response: &Value, input: &Value) -> bool {
             && digest(&result["prepared"]["expectedOutputSnapshot"])
             && result["prepared"]["request"]["name"] == spec["name"]
             && result["prepared"]["request"]["parent"] == spec["parent"]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spreadsheet_pages_cannot_repeat_or_skip_the_requested_cursor() {
+        let request = json!({"offset":2,"limit":2});
+        let valid = json!({"offset":2,"nextOffset":4,"total":5,"items":[{},{}]});
+        assert!(valid_page(&request, &valid));
+        for (key, replacement) in [
+            ("offset", json!(1)),
+            ("nextOffset", json!(2)),
+            ("nextOffset", json!(5)),
+            ("nextOffset", json!(null)),
+            ("items", json!([])),
+            ("items", json!([{}])),
+            ("total", json!(3)),
+        ] {
+            let mut invalid = valid.clone();
+            invalid[key] = replacement;
+            assert!(!valid_page(&request, &invalid), "{invalid}");
+        }
+        assert!(valid_page(
+            &json!({"offset":4,"limit":2}),
+            &json!({"offset":4,"nextOffset":null,"total":5,"items":[{}]})
+        ));
+        assert!(valid_page(
+            &json!({"offset":6,"limit":2}),
+            &json!({"offset":6,"nextOffset":null,"total":5,"items":[]})
+        ));
+    }
+
+    #[test]
+    fn spreadsheet_write_receipt_must_match_change_status_and_path_count() {
+        let saved = json!({"changed":true,"paths":["Template.xml"],"snapshot":"before","resultSnapshot":"after"});
+        assert!(valid_edit_receipt(&saved));
+        let unchanged =
+            json!({"changed":false,"paths":[],"snapshot":"before","resultSnapshot":"before"});
+        assert!(valid_edit_receipt(&unchanged));
+        for (key, replacement) in [
+            ("changed", json!(false)),
+            ("resultSnapshot", json!("before")),
+            ("paths", json!([])),
+            ("paths", json!(["one", "two"])),
+        ] {
+            let mut invalid = saved.clone();
+            invalid[key] = replacement;
+            assert!(!valid_edit_receipt(&invalid), "{invalid}");
+        }
+        let mut invalid = unchanged;
+        invalid["resultSnapshot"] = json!("after");
+        assert!(!valid_edit_receipt(&invalid));
     }
 }
