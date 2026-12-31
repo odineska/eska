@@ -61,6 +61,8 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/roleRightsApply"
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
+            | "metadata/spreadsheetLayout"
+            | "metadata/externalSpreadsheetLayout"
             | "metadata/spreadsheetCellPreview"
             | "metadata/spreadsheetCellApply"
             | "metadata/externalSpreadsheetCell"
@@ -344,6 +346,8 @@ fn has_writable_field(method: &str) -> bool {
             | "metadata/styleFontHeightOverride"
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
+            | "metadata/spreadsheetLayout"
+            | "metadata/externalSpreadsheetLayout"
             | "metadata/externalSpreadsheetCell"
             | "metadata/externalSpreadsheetCells"
             | "metadata/documentSpreadsheetTemplate"
@@ -367,6 +371,7 @@ fn has_writable_field(method: &str) -> bool {
 
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
+        "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => 144,
         "metadata/documentFormWizard" => 114,
         "metadata/styleFontHeightOverride"
         | "metadata/styleFontHeightOverridePreview"
@@ -873,6 +878,21 @@ fn metadata_request(
 ) -> Result<Value, Value> {
     check_metadata_request(project, state, method, args)?;
     match method {
+        "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => {
+            let id = params::decode(&args["objectId"])?;
+            let layout = project
+                .spreadsheet_layout(&id, method == "metadata/externalSpreadsheetLayout")
+                .map_err(super::authoring::object_failure)?;
+            let mut result = json!(layout);
+            result["paths"] = json!(
+                layout
+                    .paths
+                    .iter()
+                    .map(|path| dto::path(path))
+                    .collect::<Vec<_>>()
+            );
+            Ok(result)
+        }
         "metadata/spreadsheetCells" => spreadsheet_cells(project, args, false),
         "metadata/externalSpreadsheetCells" => spreadsheet_cells(project, args, true),
         "metadata/spreadsheetCell" => spreadsheet_cell(project, args, true, false, false),

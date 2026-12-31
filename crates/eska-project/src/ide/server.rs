@@ -215,6 +215,9 @@ impl Server {
     }
 
     fn authoring_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 144 {
+            capabilities["spreadsheetLayout"] = json!(true);
+        }
         if self.client_minor >= 130 {
             capabilities["formChoiceLinkAdd"] = json!(self.property_editing);
         }

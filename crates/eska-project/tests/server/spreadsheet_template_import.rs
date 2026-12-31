@@ -934,3 +934,54 @@ fn check_external_creation(
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_layout_negotiates_144_and_is_read_only_until_exact_cell_apply() {
+    for (kind, id) in [
+        (None, "common-template:Sheet"),
+        (Some("Document"), "document:Notice/template:Sheet"),
+        (Some("Report"), "report:Notice/template:Sheet"),
+        (
+            Some("DataProcessor"),
+            "data-processor:Notice/template:Sheet",
+        ),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("layout");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, kind, "2.20");
+        for (minor, writable) in [(143, true), (144, false), (144, true)] {
+            let mut client = Client::new(&root, "ru");
+            let hello = client.request("initialize", &json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"spreadsheet-layout","version":"1"},"allowPropertyEdits":writable}));
+            assert_eq!(
+                hello["capabilities"]["spreadsheetLayout"] == true,
+                minor >= 144
+            );
+            let opened = client.request("workspace/open", &json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+            let project = &opened["projects"][0];
+            let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":id});
+            let response = client.response("metadata/spreadsheetLayout", &args);
+            if minor < 144 {
+                assert_eq!(response["error"]["code"], -32601);
+            } else {
+                let result = &response["result"];
+                assert_eq!(result["writable"], writable);
+                assert_eq!(result["layout"]["rowCount"], 2);
+                assert_eq!(result["layout"]["columnCount"], 1);
+                assert_eq!(result["layout"]["rows"][0]["index"], 1);
+                assert_eq!(result["layout"]["rows"][0]["cells"][0]["texts"]["ru"], "До");
+                assert_eq!(
+                    result["layout"]["rows"][0]["cells"][0]["editableLanguages"],
+                    json!(["ru"])
+                );
+                args["cell"] = json!({"row":1,"column":0,"language":"ru"});
+                let current = client.request("metadata/spreadsheetCell", &args);
+                assert_eq!(current["snapshot"], result["snapshot"]);
+                assert_eq!(current["paths"], result["paths"]);
+                assert_eq!(current["writable"], writable);
+            }
+            assert_eq!(fs::read_to_string(&payload).unwrap(), CELL_BODY);
+            client.finish();
+        }
+    }
+}

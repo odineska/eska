@@ -13,7 +13,7 @@ pub use style_color::{StyleColorEdit, StyleColorOverride, StyleOverrideKind, Sty
 mod spreadsheet_cell;
 pub use spreadsheet_cell::{
     SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit, SpreadsheetCellPage,
-    SpreadsheetCellState,
+    SpreadsheetCellState, SpreadsheetLayout,
 };
 
 use std::{
