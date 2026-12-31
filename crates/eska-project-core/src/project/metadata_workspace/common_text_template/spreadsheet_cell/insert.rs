@@ -1,5 +1,5 @@
 //! Atomic insertion of new sparse spreadsheet cells, retaining all existing XML.
-use super::structure::{Spelling, StructurePlan, apply_byte_edits, queue_insert};
+use super::structure::{BytePlan, Spelling, StructurePlan, apply_byte_edits, queue_insert};
 use super::{
     CORE, EditError, IndexedNodes, Merge, Node, ObjectError, ObjectId, PathBuf, ProjectSession,
     SPREADSHEET, SpreadsheetFormatPatch, children, column_scope, escape, index, indexed, invalid,
@@ -552,7 +552,7 @@ impl<'a, 'input> InsertionPlanner<'a, 'input> {
         Ok(())
     }
 
-    fn finish(mut self, bytes: &[u8]) -> Result<Vec<u8>, ObjectError> {
+    fn finish(mut self, bytes: &[u8]) -> Result<BytePlan, ObjectError> {
         if self
             .formats
             .formats
@@ -603,7 +603,7 @@ pub(super) fn verify_format_references(
     Ok(())
 }
 
-fn prepare_insert(bytes: &[u8], request: &[NewSpreadsheetCell]) -> Result<Vec<u8>, ObjectError> {
+fn prepare_insert(bytes: &[u8], request: &[NewSpreadsheetCell]) -> Result<BytePlan, ObjectError> {
     if request.is_empty()
         || request.len() > MAX_BATCH
         || request
@@ -789,7 +789,9 @@ mod tests {
             ],
         )
         .unwrap();
-        let initial = String::from_utf8(initial).unwrap().replace("<i>4</i>", "");
+        let initial = String::from_utf8(initial.bytes)
+            .unwrap()
+            .replace("<i>4</i>", "");
         let original = coords(initial.as_bytes());
         let next = prepare_insert(
             initial.as_bytes(),

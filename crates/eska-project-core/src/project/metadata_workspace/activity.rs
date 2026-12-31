@@ -19,6 +19,7 @@ pub struct SuspendedProject {
     generation: u64,
     cached: bool,
     history: BTreeMap<super::editing_history::EditedSource, super::editing_history::EditHistory>,
+    spreadsheet_history_enabled: bool,
     protections: super::source_protection::SourceProtections,
 }
 
@@ -74,6 +75,7 @@ impl SuspendedProject {
             generation: 0,
             cached,
             history: BTreeMap::new(),
+            spreadsheet_history_enabled: true,
             protections: super::source_protection::SourceProtections::default(),
         }
     }
@@ -191,6 +193,7 @@ impl MetadataWorkspace {
             generation,
             cached,
             history: previous.edit_history,
+            spreadsheet_history_enabled: previous.spreadsheet_history_enabled,
             protections: previous.source_protections,
         }))
     }
@@ -242,6 +245,7 @@ impl PreparedResume<'_> {
     pub fn commit(self) {
         let mut active = self.active;
         active.edit_history = self.previous.history;
+        active.spreadsheet_history_enabled = self.previous.spreadsheet_history_enabled;
         active.source_protections = self.previous.protections;
         self.workspace.projects.push(active);
     }

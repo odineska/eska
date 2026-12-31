@@ -1,9 +1,9 @@
 //! Copy a cell's explicitly referenced format instead of editing shared formatting.
+use super::structure::{BytePlan, apply_byte_edits};
 use super::{
-    EditError, FileChange, Guard, Node, ObjectError, ObjectId, PathBuf, ProjectSession,
-    SPREADSHEET, Source, Target, TemplateText, children, index, invalid, plain_cell,
-    portable_language, required, scalar, snapshot_bytes, spreadsheet_xml, text_content,
-    translations, unsupported,
+    EditError, Guard, Node, ObjectError, ObjectId, PathBuf, ProjectSession, SPREADSHEET, Source,
+    Target, TemplateText, children, index, invalid, plain_cell, portable_language, required,
+    scalar, snapshot_bytes, spreadsheet_xml, text_content, translations, unsupported,
 };
 use serde::{Deserialize, Serialize};
 
@@ -143,7 +143,7 @@ fn copy_format(
 struct Plan {
     before: SpreadsheetFormatPatch,
     after: SpreadsheetFormatPatch,
-    bytes: Option<Vec<u8>>,
+    bytes: Option<BytePlan>,
 }
 
 fn plan(
@@ -213,23 +213,7 @@ fn plan(
         insert.push_str(&copy);
         edits.push((at..at, insert));
     }
-    edits.sort_unstable_by_key(|(span, _)| span.start);
-    let count = edits.iter().fold(source.len(), |len, (range, value)| {
-        len - range.len() + value.len()
-    });
-    if count > super::super::MAX_COMMON_SPREADSHEET_BYTES {
-        return Err(invalid("format", "too_large"));
-    }
-    let mut result = Vec::with_capacity(count);
-    let mut cursor = 0;
-    for (range, value) in edits {
-        result.extend_from_slice(&bytes[cursor..range.start]);
-        result.extend_from_slice(value.as_bytes());
-        cursor = range.end;
-    }
-    result.extend_from_slice(&bytes[cursor..]);
-    // Do not admit a result beyond the same parser limits as the input.
-    spreadsheet_xml(std::str::from_utf8(&result).map_err(|_| EditError::InvalidXml)?)?;
+    let result = apply_byte_edits(bytes, edits, super::super::MAX_COMMON_SPREADSHEET_BYTES)?;
     Ok(Plan {
         before,
         after,
@@ -283,16 +267,16 @@ impl ProjectSession {
         }
         let changed = plan.bytes.is_some();
         let (paths, result_snapshot) = if let Some(next) = plan.bytes {
-            let result = inputs.snapshot_replacing(&(target.key(), id), &state.path, &next)?;
+            let result =
+                inputs.snapshot_replacing(&(target.key(), id), &state.path, &next.bytes)?;
             if let Some(guard) = guard {
-                self.publish_template_body(
+                self.publish_spreadsheet_plan(
                     &guard,
                     &inputs,
-                    FileChange {
-                        path: state.path.clone(),
-                        before: Some(bytes),
-                        after: Some(next),
-                    },
+                    (id, &state.snapshot, &result),
+                    state.path.clone(),
+                    bytes,
+                    next,
                 )?;
             }
             (vec![state.path], result)
@@ -328,7 +312,7 @@ mod tests {
             ..Default::default()
         };
         let edit = plan(BODY.as_bytes(), 0, 0, &patch).unwrap();
-        let changed = String::from_utf8(edit.bytes.unwrap()).unwrap();
+        let changed = String::from_utf8(edit.bytes.unwrap().bytes).unwrap();
         let expected = BODY.replacen("<f>1</f>", "<f>2</f>", 1).replace(
             "</format>", "</format>\n<format><font>3</font><horizontalAlignment>Right</horizontalAlignment><verticalAlignment>Top</verticalAlignment><backColor>#DCEBFA</backColor></format>",
         );
@@ -336,7 +320,7 @@ mod tests {
         assert_eq!(edit.after.back_color.as_deref(), Some("#DCEBFA"));
         let second = plan(changed.as_bytes(), 0, 1, &patch).unwrap();
         assert_eq!(
-            String::from_utf8(second.bytes.unwrap()).unwrap(),
+            String::from_utf8(second.bytes.unwrap().bytes).unwrap(),
             changed.replacen("<f>1</f>", "<f>2</f>", 1)
         );
         assert!(

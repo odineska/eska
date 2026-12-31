@@ -139,6 +139,7 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
     {
         return Err(failure("invalid_request"));
     }
+    project.set_spreadsheet_history_enabled(false);
     let mut result = match operation {
         "paintFormat" => crate::ide::spreadsheet_paint_format(project, &args, apply),
         "replaceText" => crate::ide::spreadsheet_replace_text(project, &args, apply),

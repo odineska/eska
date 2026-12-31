@@ -765,6 +765,7 @@ impl ProjectSession {
         .clone();
         let scalar = match &step {
             HistoryStep::Scalar(scalar) => scalar,
+            HistoryStep::Spreadsheet(_) => return Err(EditError::HistoryUnavailable.into()),
             HistoryStep::Rename(_) => return self.replay_rename(&guard, id, step, undo),
             HistoryStep::Linked(_) => {
                 return self.replay_linked_property(&guard, id, context, step, undo);

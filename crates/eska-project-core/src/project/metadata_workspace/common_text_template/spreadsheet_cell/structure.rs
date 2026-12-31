@@ -1,9 +1,8 @@
 //! Shared exact source review, byte plan and publication for spreadsheet structure.
 use super::{
-    EditError, FileChange, Guard, MAX_MERGE_CHECKS, Merge, Node, ObjectError, ObjectId, PathBuf,
-    PlainFormats, ProjectSession, SPREADSHEET, Source, TemplateText, children, column_scope,
-    invalid, merge_anchor, merge_bounds, snapshot_bytes, spreadsheet_xml, target_for_cell,
-    unsupported,
+    EditError, Guard, MAX_MERGE_CHECKS, Merge, Node, ObjectError, ObjectId, PathBuf, PlainFormats,
+    ProjectSession, SPREADSHEET, Source, TemplateText, children, column_scope, invalid,
+    merge_anchor, merge_bounds, snapshot_bytes, spreadsheet_xml, target_for_cell, unsupported,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, ops::Range};
@@ -115,20 +114,41 @@ pub(super) fn queue_insert(
     }
 }
 
+pub(super) type ByteEdit = (Range<usize>, String);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct BytePlan {
+    pub bytes: Vec<u8>,
+    pub edits: Vec<ByteEdit>,
+}
+impl std::ops::Deref for BytePlan {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.bytes
+    }
+}
 pub(super) fn apply_byte_edits(
     bytes: &[u8],
-    mut edits: Vec<(Range<usize>, String)>,
+    mut edits: Vec<ByteEdit>,
+    added_limit: usize,
+) -> Result<BytePlan, ObjectError> {
+    edits.sort_unstable_by_key(|(range, _)| range.start);
+    let next = render_byte_edits(bytes, &edits, added_limit)?;
+    Ok(BytePlan { bytes: next, edits })
+}
+/// The planner and history both use the same linear exact-byte publisher.
+pub(super) fn render_byte_edits(
+    bytes: &[u8],
+    edits: &[ByteEdit],
     added_limit: usize,
 ) -> Result<Vec<u8>, ObjectError> {
-    edits.sort_unstable_by_key(|(range, _)| range.start);
     let added = edits.iter().map(|(_, body)| body.len()).sum::<usize>();
     if added > added_limit {
         return Err(invalid("cells", "too_large"));
     }
     let mut cursor = 0;
     let mut removed = 0;
-    for (range, _) in &edits {
-        if range.start < cursor || range.end > bytes.len() {
+    for (range, _) in edits {
+        if range.start > range.end || range.start < cursor || range.end > bytes.len() {
             return Err(unsupported());
         }
         removed += range.len();
@@ -151,7 +171,7 @@ pub(super) fn apply_byte_edits(
 }
 
 pub(super) struct StructurePlan<T> {
-    pub next: Option<Vec<u8>>,
+    pub next: Option<BytePlan>,
     pub receipt: T,
 }
 pub(super) struct StructureOutcome<T> {
@@ -206,16 +226,16 @@ impl ProjectSession {
         let plan = plan(&bytes)?;
         let changed = plan.next.is_some();
         let (result_snapshot, paths) = if let Some(next) = plan.next {
-            let result = inputs.snapshot_replacing(&(target.key(), id), &state.path, &next)?;
+            let result =
+                inputs.snapshot_replacing(&(target.key(), id), &state.path, &next.bytes)?;
             if let Some(guard) = guard {
-                self.publish_template_body(
+                self.publish_spreadsheet_plan(
                     &guard,
                     &inputs,
-                    FileChange {
-                        path: state.path.clone(),
-                        before: Some(bytes),
-                        after: Some(next),
-                    },
+                    (id, &state.snapshot, &result),
+                    state.path.clone(),
+                    bytes,
+                    next,
                 )?;
             }
             (result, vec![state.path])

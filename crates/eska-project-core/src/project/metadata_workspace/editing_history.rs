@@ -27,18 +27,20 @@ pub(super) enum HistoryStep {
     Scalar(SavedEdit),
     Rename(Box<SavedRename>),
     Linked(Box<super::editing_linked::SavedLinkedEdit>),
+    Spreadsheet(Box<super::common_text_template::SavedSpreadsheetEdit>),
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum EditedSource {
     Descriptor(ObjectId),
     Form(ObjectId),
+    Spreadsheet(ObjectId),
 }
 
 impl EditedSource {
     pub(super) const fn object(&self) -> &ObjectId {
         match self {
-            Self::Descriptor(id) | Self::Form(id) => id,
+            Self::Descriptor(id) | Self::Form(id) | Self::Spreadsheet(id) => id,
         }
     }
 
@@ -47,6 +49,7 @@ impl EditedSource {
         match self {
             Self::Descriptor(_) => Self::Descriptor(renamed),
             Self::Form(_) => Self::Form(renamed),
+            Self::Spreadsheet(_) => Self::Spreadsheet(renamed),
         }
     }
 }
@@ -55,7 +58,7 @@ impl HistoryStep {
     /// Expose the operation category without giving a client any replacement bytes.
     pub const fn operation(&self) -> HistoryOperation {
         match self {
-            Self::Scalar(_) => HistoryOperation::Scalar,
+            Self::Scalar(_) | Self::Spreadsheet(_) => HistoryOperation::Scalar,
             Self::Rename(_) => HistoryOperation::Rename,
             Self::Linked(_) => HistoryOperation::Linked,
         }
@@ -66,6 +69,7 @@ impl HistoryStep {
             Self::Scalar(step) => step.bytes(),
             Self::Rename(step) => step.bytes(),
             Self::Linked(step) => step.bytes(),
+            Self::Spreadsheet(step) => step.bytes(),
         }
     }
 }

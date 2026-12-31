@@ -512,7 +512,7 @@ mod tests {
             result.receipt.cells[1].after_format
         );
         assert_eq!(result.receipt.cells[2].after_format, 5);
-        let out = String::from_utf8(result.next.unwrap()).unwrap();
+        let out = String::from_utf8(result.next.unwrap().bytes).unwrap();
         assert!(out.contains(
             "<f>6</f><parameter>Item</parameter><detailParameter>Details</detailParameter>"
         ));

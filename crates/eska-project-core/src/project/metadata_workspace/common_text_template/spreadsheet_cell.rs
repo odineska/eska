@@ -2,6 +2,9 @@
 mod drawing_authoring;
 mod format_edit;
 mod geometry;
+mod history;
+pub(in crate::project::metadata_workspace) use history::SavedSpreadsheetEdit;
+pub use history::{SpreadsheetHistory, SpreadsheetHistoryEdit};
 mod insert;
 mod paint_format;
 mod regions;
@@ -270,12 +273,16 @@ impl ProjectSession {
         if let Some(guard) = &guard {
             guard.check_clear(self.project().source())?;
         }
+        let source = self.template_source(id, target, TemplateText::spreadsheet_bytes)?;
+        let history = output.is_some()
+            && self.spreadsheet_history_enabled
+            && format_edit::supported_source(&source, target);
         let Source {
             state,
             inputs,
             bytes,
             ..
-        } = self.template_source(id, target, TemplateText::spreadsheet_bytes)?;
+        } = source;
         if state.snapshot != snapshot {
             return Err(EditError::Conflict.into());
         }
@@ -304,15 +311,29 @@ impl ProjectSession {
                 inputs.snapshot_replacing(&(target.key(), id), &state.path, &next)?;
             let path = state.path;
             if let Some(guard) = guard {
-                self.publish_template_body(
-                    &guard,
-                    &inputs,
-                    FileChange {
-                        path: path.clone(),
-                        before: Some(bytes),
-                        after: Some(next),
-                    },
-                )?;
+                if history {
+                    self.publish_spreadsheet_plan(
+                        &guard,
+                        &inputs,
+                        (id, &state.snapshot, &result_snapshot),
+                        path.clone(),
+                        bytes,
+                        structure::BytePlan {
+                            bytes: next,
+                            edits: vec![(cell.range, escaped)],
+                        },
+                    )?;
+                } else {
+                    self.publish_template_body(
+                        &guard,
+                        &inputs,
+                        FileChange {
+                            path: path.clone(),
+                            before: Some(bytes),
+                            after: Some(next),
+                        },
+                    )?;
+                }
             }
             (vec![path], result_snapshot)
         } else {

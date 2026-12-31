@@ -40,6 +40,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/spreadsheetInsertApply"
                 | "metadata/spreadsheetReplaceTextApply"
                 | "metadata/spreadsheetPaintFormatApply"
+                | "metadata/spreadsheetHistoryApply"
                 | "metadata/spreadsheetDrawingsApply"
                 | "metadata/spreadsheetRegionsApply"
                 | "metadata/spreadsheetGeometryApply"
@@ -75,8 +76,10 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetDiagnostics"
             | "metadata/spreadsheetReplaceTextPreview"
             | "metadata/spreadsheetPaintFormatPreview"
+            | "metadata/spreadsheetHistoryPreview"
             | "metadata/spreadsheetReplaceTextApply"
             | "metadata/spreadsheetPaintFormatApply"
+            | "metadata/spreadsheetHistoryApply"
             | "metadata/spreadsheetDrawingsPreview"
             | "metadata/spreadsheetDrawingsApply"
             | "metadata/spreadsheetRegionsPreview"
@@ -420,6 +423,7 @@ fn spreadsheet_minor(method: &str) -> Option<u32> {
     match method {
         "metadata/spreadsheetDiagnostics" => Some(154),
         "metadata/spreadsheetReferences" => Some(153),
+        "metadata/spreadsheetHistoryPreview" | "metadata/spreadsheetHistoryApply" => Some(157),
         "metadata/spreadsheetPaintFormatPreview" | "metadata/spreadsheetPaintFormatApply" => {
             Some(156)
         }
@@ -979,6 +983,7 @@ fn metadata_request(
     events: &mut Vec<Value>,
 ) -> Result<Value, Value> {
     check_metadata_request(project, state, method, args)?;
+    project.set_spreadsheet_history_enabled(minor >= 157 && writable);
     if let Some(result) = spreadsheet_read_request(project, method, args, (minor, writable)) {
         return result;
     }
@@ -992,6 +997,7 @@ fn metadata_request(
         | "metadata/spreadsheetInsertPreview"
         | "metadata/spreadsheetReplaceTextPreview"
         | "metadata/spreadsheetPaintFormatPreview"
+        | "metadata/spreadsheetHistoryPreview"
         | "metadata/spreadsheetDrawingsPreview"
         | "metadata/spreadsheetRegionsPreview"
         | "metadata/spreadsheetGeometryPreview"
@@ -1006,6 +1012,7 @@ fn metadata_request(
         | "metadata/spreadsheetInsertApply"
         | "metadata/spreadsheetReplaceTextApply"
         | "metadata/spreadsheetPaintFormatApply"
+        | "metadata/spreadsheetHistoryApply"
         | "metadata/spreadsheetDrawingsApply"
         | "metadata/spreadsheetRegionsApply"
         | "metadata/spreadsheetGeometryApply"
@@ -1093,6 +1100,9 @@ fn spreadsheet_mutation(
         "metadata/spreadsheetInsertApply" | "metadata/spreadsheetInsertPreview" => {
             spreadsheet_insert(project, args, apply)
         }
+        "metadata/spreadsheetHistoryApply" | "metadata/spreadsheetHistoryPreview" => {
+            spreadsheet_history(project, args, apply)
+        }
         "metadata/spreadsheetPaintFormatApply" | "metadata/spreadsheetPaintFormatPreview" => {
             spreadsheet_paint_format(project, args, apply)
         }
@@ -1158,6 +1168,14 @@ fn spreadsheet_projection(
                 )
                 .map_err(super::authoring::object_failure)?;
             let mut result = json!(layout);
+            if minor >= 157
+                && writable
+                && method == "metadata/spreadsheetLayout"
+                && result["formatWritable"] == true
+            {
+                let snapshot = result["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+                result["history"] = json!(project.spreadsheet_edit_history(&id, snapshot));
+            }
             if !insert_access {
                 result["insertWritable"] = json!(false);
             }
@@ -2318,6 +2336,44 @@ pub fn spreadsheet_paint_format(
     };
     let result = project
         .paint_spreadsheet_format(&id, snapshot, &request, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+fn spreadsheet_history(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let undo = match args["direction"].as_str() {
+        Some("undo") => true,
+        Some("redo") => false,
+        _ => return Err(error(-32602)),
+    };
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .replay_spreadsheet_edit(&id, snapshot, undo, output)
         .map_err(super::authoring::object_failure)?;
     let mut value = json!(result);
     value["paths"] = json!(

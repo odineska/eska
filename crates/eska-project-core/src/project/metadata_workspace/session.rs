@@ -56,6 +56,7 @@ pub struct ProjectSession {
     pub(super) fingerprints: BTreeMap<PathBuf, [u8; 32]>,
     pub(super) edit_history:
         BTreeMap<super::editing_history::EditedSource, super::editing_history::EditHistory>,
+    pub(super) spreadsheet_history_enabled: bool,
     pub(super) source_protections: super::source_protection::SourceProtections,
 }
 
@@ -132,6 +133,7 @@ impl ProjectSession {
             support_rules: super::support::RuleCache::default(),
             fingerprints: BTreeMap::new(),
             edit_history: BTreeMap::new(),
+            spreadsheet_history_enabled: true,
             source_protections: super::source_protection::SourceProtections::default(),
         }
     }

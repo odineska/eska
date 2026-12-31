@@ -556,7 +556,7 @@ mod tests {
             serde_json::json!({"areas":[],"merges":[],"removeAreas":["Шапка","Данные"],"unmerge":op.merges}),
         );
         let back = regions_plan(&output, &inverse).unwrap().next.unwrap();
-        assert_eq!(back, BASE.as_bytes());
+        assert_eq!(back.bytes, BASE.as_bytes());
     }
     #[test]
     fn scoped_rectangle_can_extend_through_unmaterialized_rows() {

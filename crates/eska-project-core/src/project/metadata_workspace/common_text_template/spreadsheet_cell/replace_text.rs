@@ -519,7 +519,7 @@ mod tests {
             receipt.cells.iter().map(|c| c.column).collect::<Vec<_>>(),
             [0, 1]
         );
-        let result = String::from_utf8(plan.next.unwrap()).unwrap();
+        let result = String::from_utf8(plan.next.unwrap().bytes).unwrap();
         assert_eq!(
             result
                 .matches("Материал &lt;1&gt; &amp; Материал &lt;1&gt;")

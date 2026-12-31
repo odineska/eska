@@ -1627,3 +1627,203 @@ fn spreadsheet_paint_rpc_negotiates_156_and_preserves_reviewed_bytes() {
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_history_replays_every_writer_and_rejects_stale_or_older_clients() {
+    for (kind, minor, writable) in [
+        (None, 156, true),
+        (None, 157, false),
+        (None, 157, true),
+        (Some("Document"), 157, true),
+        (Some("Report"), 157, true),
+        (Some("DataProcessor"), 157, true),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("history");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, kind, "2.20");
+        let blank = concat!(
+            "<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" xmlns:style=\"http://v8.1c.ru/8.1/data/ui/style\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:v8ui=\"http://v8.1c.ru/8.1/data/ui\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">",
+            "<languageSettings><currentLanguage>ru</currentLanguage><defaultLanguage>ru</defaultLanguage><languageInfo><id>ru</id></languageInfo></languageSettings>",
+            "<columns><size>8</size></columns><rowsItem><index>0</index><row><empty>true</empty></row></rowsItem><templateMode>true</templateMode><defaultFormatIndex>1</defaultFormatIndex><height>10</height><vgRows>10</vgRows><format><width>72</width></format></document>"
+        );
+        fs::write(&payload, blank).unwrap();
+        let id = match kind {
+            Some("Document") => "document:Notice/template:Sheet",
+            Some("Report") => "report:Notice/template:Sheet",
+            Some("DataProcessor") => "data-processor:Notice/template:Sheet",
+            _ => "common-template:Sheet",
+        };
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"history-test","version":"1"},"allowPropertyEdits":writable}));
+        let allowed = minor >= 157 && writable;
+        assert_eq!(hello["capabilities"]["spreadsheetHistory"] == true, allowed);
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut context = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":id});
+        let initial = client.request("metadata/spreadsheetLayout", &context);
+        context["snapshot"] = initial["snapshot"].clone();
+        assert_eq!(initial["history"].is_object(), allowed);
+        let mut unavailable = context.clone();
+        unavailable["direction"] = json!("undo");
+        assert!(
+            client.response("metadata/spreadsheetHistoryPreview", &unavailable)["error"]
+                .is_object()
+        );
+        if !allowed {
+            client.finish();
+            continue;
+        }
+        let states = spreadsheet_history_write_states(&mut client, &mut context, &payload);
+        spreadsheet_history_replay_states(&mut client, &mut context, &payload, &states);
+        spreadsheet_history_branch_and_stale(&mut client, &mut context, &payload);
+        client.finish();
+    }
+}
+
+fn spreadsheet_history_write_states(
+    client: &mut Client,
+    context: &mut Value,
+    payload: &std::path::Path,
+) -> Vec<(Value, Vec<u8>)> {
+    let mut states = vec![(context["snapshot"].clone(), fs::read(payload).unwrap())];
+    let operations = [
+        (
+            "spreadsheetStyles",
+            json!({"styles":{"fonts":[],"lines":[],"formats":[{"key":"red","spec":{"backColor":"#AA0000","fillType":"Text"}}]}}),
+        ),
+        (
+            "spreadsheetGeometry",
+            json!({"geometry":{"columnSets":[{"target":{"create":"detail"},"size":3,"columns":[{"index":0,"formatIndex":1}]}],"rows":[{"row":7,"scope":{"key":"detail"}}]}}),
+        ),
+        (
+            "spreadsheetInsert",
+            json!({"cells":[{"row":0,"column":0,"formatIndex":2,"content":{"kind":"text","text":"До"}},{"row":0,"column":2,"content":{"kind":"parameter","name":"Товар"}}]}),
+        ),
+        (
+            "spreadsheetCell",
+            json!({"cell":{"row":0,"column":0,"language":"ru"},"text":"После"}),
+        ),
+        (
+            "spreadsheetFormat",
+            json!({"cell":{"row":0,"column":0},"patch":{"textColor":"#123456"}}),
+        ),
+        (
+            "spreadsheetReplaceText",
+            json!({"replace":{"query":"После","replacement":"Готово","language":"ru","caseSensitive":true}}),
+        ),
+        (
+            "spreadsheetPaintFormat",
+            json!({"paint":{"sourceRow":0,"sourceColumn":0,"range":{"row":0,"column":2,"endRow":0,"endColumn":2}}}),
+        ),
+        (
+            "spreadsheetRegions",
+            json!({"regions":{"areas":[{"name":"Шапка","kind":"Rows","beginRow":0,"endRow":1,"beginColumn":-1,"endColumn":-1}],"merges":[{"row":1,"column":0,"endRow":1,"endColumn":1}],"removeAreas":[],"unmerge":[]}}),
+        ),
+        (
+            "spreadsheetDrawings",
+            json!({"drawings":{"pictures":[{"key":"pic","spec":{"kind":"empty"}}],"drawings":[{"key":"mark","kind":"Picture","formatIndex":1,"beginRow":2,"endRow":3,"beginColumn":1,"endColumn":3,"beginRowOffset":0,"endRowOffset":0,"beginColumnOffset":0,"endColumnOffset":0,"autoSize":false,"pictureSize":"Proportionally","zOrder":2,"picture":{"key":"pic"},"names":["Печать"]}]}}),
+        ),
+    ];
+    for (prefix, payload_args) in operations {
+        eprintln!("history writer {prefix}");
+        let mut args = context.clone();
+        args.as_object_mut()
+            .unwrap()
+            .extend(payload_args.as_object().unwrap().clone());
+        let before = fs::read(payload).unwrap();
+        let plan = client.request(&format!("metadata/{prefix}Preview"), &args);
+        assert_eq!(plan["changed"], true, "{prefix}");
+        assert_eq!(fs::read(payload).unwrap(), before);
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let applied = client.request(&format!("metadata/{prefix}Apply"), &args);
+        assert_eq!(applied["resultSnapshot"], plan["resultSnapshot"]);
+        context["generation"] = applied["generation"].clone();
+        context["snapshot"] = applied["resultSnapshot"].clone();
+        let current = client.request("metadata/spreadsheetLayout", context);
+        assert_eq!(
+            current["history"],
+            json!({"undo":true,"redo":false}),
+            "{prefix}"
+        );
+        states.push((context["snapshot"].clone(), fs::read(payload).unwrap()));
+    }
+    states
+}
+
+fn spreadsheet_history_replay_states(
+    client: &mut Client,
+    context: &mut Value,
+    payload: &std::path::Path,
+    states: &[(Value, Vec<u8>)],
+) {
+    for (direction, indices) in [
+        ("undo", (0..states.len() - 1).rev().collect::<Vec<_>>()),
+        ("redo", (1..states.len()).collect()),
+    ] {
+        for i in indices {
+            let mut args = context.clone();
+            args["direction"] = json!(direction);
+            let before = fs::read(payload).unwrap();
+            let plan = client.request("metadata/spreadsheetHistoryPreview", &args);
+            assert_eq!(plan["resultSnapshot"], states[i].0);
+            assert_eq!(fs::read(payload).unwrap(), before);
+            args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+            assert!(
+                client.response("metadata/spreadsheetHistoryApply", &args)["error"].is_object()
+            );
+            assert_eq!(fs::read(payload).unwrap(), before);
+            args["outputSnapshot"] = plan["outputSnapshot"].clone();
+            let applied = client.request("metadata/spreadsheetHistoryApply", &args);
+            assert_eq!(applied["resultSnapshot"], states[i].0);
+            assert_eq!(fs::read(payload).unwrap(), states[i].1);
+            context["snapshot"] = applied["resultSnapshot"].clone();
+            context["generation"] = applied["generation"].clone();
+            let current = client.request("metadata/spreadsheetLayout", context);
+            assert_eq!(
+                current["history"],
+                json!({"undo":i>0,"redo":i+1<states.len()})
+            );
+        }
+    }
+}
+
+fn spreadsheet_history_branch_and_stale(
+    client: &mut Client,
+    context: &mut Value,
+    payload: &std::path::Path,
+) {
+    // A new edit after undo must discard the redo branch, not the prior undo chain.
+    let mut fork = context.clone();
+    fork["direction"] = json!("undo");
+    let plan = client.request("metadata/spreadsheetHistoryPreview", &fork);
+    fork["outputSnapshot"] = plan["outputSnapshot"].clone();
+    let applied = client.request("metadata/spreadsheetHistoryApply", &fork);
+    context["snapshot"] = applied["resultSnapshot"].clone();
+    context["generation"] = applied["generation"].clone();
+    assert_eq!(
+        client.request("metadata/spreadsheetLayout", context)["history"]["redo"],
+        true
+    );
+    let mut edit = context.clone();
+    edit["replace"] =
+        json!({"query":"Готово","replacement":"Ветка","language":"ru","caseSensitive":true});
+    let plan = client.request("metadata/spreadsheetReplaceTextPreview", &edit);
+    edit["outputSnapshot"] = plan["outputSnapshot"].clone();
+    let applied = client.request("metadata/spreadsheetReplaceTextApply", &edit);
+    context["snapshot"] = applied["resultSnapshot"].clone();
+    context["generation"] = applied["generation"].clone();
+    assert_eq!(
+        client.request("metadata/spreadsheetLayout", context)["history"],
+        json!({"undo":true,"redo":false})
+    );
+    let mut args = context.clone();
+    args["direction"] = json!("undo");
+    let plan = client.request("metadata/spreadsheetHistoryPreview", &args);
+    args["outputSnapshot"] = plan["outputSnapshot"].clone();
+    let mut external = fs::read(payload).unwrap();
+    external.extend_from_slice(b"\n");
+    fs::write(payload, &external).unwrap();
+    assert!(client.response("metadata/spreadsheetHistoryApply", &args)["error"].is_object());
+    assert_eq!(fs::read(payload).unwrap(), external);
+}
