@@ -35,6 +35,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/styleColorOverrideApply"
                 | "metadata/styleFontHeightOverrideApply"
                 | "metadata/spreadsheetCellApply"
+                | "metadata/spreadsheetFormatApply"
                 | "metadata/externalSpreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
                 | "metadata/predefinedMoveApply"
@@ -62,6 +63,8 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
             | "metadata/spreadsheetLayout"
+            | "metadata/spreadsheetFormatPreview"
+            | "metadata/spreadsheetFormatApply"
             | "metadata/externalSpreadsheetLayout"
             | "metadata/spreadsheetPictures"
             | "metadata/externalSpreadsheetPictures"
@@ -197,9 +200,12 @@ impl Server {
         };
         result
             .and_then(|mut result| {
-                if !self.property_editing && has_writable_field(method) {
-                    result["writable"] = json!(false);
-                }
+                constrain_writable(
+                    &mut result,
+                    method,
+                    self.client_minor,
+                    self.property_editing,
+                );
                 if method == "metadata/formEditSchema"
                     && let Some(items) = style_items(
                         project,
@@ -340,6 +346,19 @@ fn style_color_method(method: &str) -> bool {
     )
 }
 
+fn constrain_writable(result: &mut Value, method: &str, minor: u32, writable: bool) {
+    if !writable && has_writable_field(method) {
+        result["writable"] = json!(false);
+    }
+    if matches!(
+        method,
+        "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout"
+    ) && (!writable || minor < 146)
+    {
+        result["formatWritable"] = json!(false);
+    }
+}
+
 fn has_writable_field(method: &str) -> bool {
     matches!(
         method,
@@ -373,6 +392,7 @@ fn has_writable_field(method: &str) -> bool {
 
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
+        "metadata/spreadsheetFormatPreview" | "metadata/spreadsheetFormatApply" => 146,
         "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => 145,
         "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => 144,
         "metadata/documentFormWizard" => 114,
@@ -884,7 +904,9 @@ fn metadata_request(
         "metadata/spreadsheetPictures"
         | "metadata/externalSpreadsheetPictures"
         | "metadata/spreadsheetLayout"
-        | "metadata/externalSpreadsheetLayout" => spreadsheet_projection(project, method, args),
+        | "metadata/externalSpreadsheetLayout" => {
+            spreadsheet_projection(project, method, args, minor >= 146 && writable)
+        }
         "metadata/spreadsheetCells" => spreadsheet_cells(project, args, false),
         "metadata/externalSpreadsheetCells" => spreadsheet_cells(project, args, true),
         "metadata/spreadsheetCell" => spreadsheet_cell(project, args, true, false, false),
@@ -893,18 +915,28 @@ fn metadata_request(
         "metadata/externalSpreadsheetCellPreview" => {
             spreadsheet_cell(project, args, false, false, true)
         }
-        "metadata/spreadsheetCellApply" | "metadata/externalSpreadsheetCellApply" => {
+        "metadata/spreadsheetFormatPreview" => {
+            check_pair_edit_access(writable, false)?;
+            spreadsheet_format(project, args, false)
+        }
+        "metadata/spreadsheetCellApply"
+        | "metadata/externalSpreadsheetCellApply"
+        | "metadata/spreadsheetFormatApply" => {
             if state.event == u64::MAX {
                 return Err(domain("generation_exhausted", json!({})));
             }
             let generation = project.generation();
-            let result = spreadsheet_cell(
-                project,
-                args,
-                false,
-                true,
-                method == "metadata/externalSpreadsheetCellApply",
-            );
+            let result = if method == "metadata/spreadsheetFormatApply" {
+                spreadsheet_format(project, args, true)
+            } else {
+                spreadsheet_cell(
+                    project,
+                    args,
+                    false,
+                    true,
+                    method == "metadata/externalSpreadsheetCellApply",
+                )
+            };
             let committed = result.as_ref().is_err_and(|failure| {
                 failure["data"]["kind"] == "object_committed_refresh_required"
             });
@@ -971,6 +1003,7 @@ fn spreadsheet_projection(
     project: &ProjectSession,
     method: &str,
     args: &Value,
+    format_access: bool,
 ) -> Result<Value, Value> {
     match method {
         "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => {
@@ -990,7 +1023,11 @@ fn spreadsheet_projection(
         "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => {
             let id = params::decode(&args["objectId"])?;
             let layout = project
-                .spreadsheet_layout(&id, method == "metadata/externalSpreadsheetLayout")
+                .spreadsheet_layout(
+                    &id,
+                    method == "metadata/externalSpreadsheetLayout",
+                    format_access,
+                )
                 .map_err(super::authoring::object_failure)?;
             let mut result = json!(layout);
             result["paths"] = json!(
@@ -1066,6 +1103,43 @@ pub fn spreadsheet_cell(
         project.edit_spreadsheet_cell(&id, &address, previous, text, output)
     }
     .map_err(failure)?;
+    let mut result = json!(edit);
+    result["paths"] = json!(
+        edit.paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(result)
+}
+
+fn spreadsheet_format(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Address {
+        row: u32,
+        column: u32,
+    }
+    let id = params::decode(&args["objectId"])?;
+    let address: Address = params::decode(&args["cell"])?;
+    let patch = params::decode(&args["patch"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        None
+    };
+    let edit = project
+        .edit_spreadsheet_format(&id, address.row, address.column, snapshot, &patch, output)
+        .map_err(super::authoring::object_failure)?;
     let mut result = json!(edit);
     result["paths"] = json!(
         edit.paths

@@ -22,6 +22,7 @@ pub struct SpreadsheetLayout {
     snapshot: String,
     /// Overall source write permission; a cell additionally needs an editable language.
     writable: bool,
+    format_writable: bool,
     pub paths: Vec<PathBuf>,
     layout: Layout,
 }
@@ -117,6 +118,8 @@ struct LayoutCell {
     parameter: Option<String>,
     value: Option<String>,
     editable_languages: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format_editable: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -298,7 +301,11 @@ struct RowsProjection {
     rows: Vec<Row>,
 }
 
-fn read_rows(root: Node<'_, '_>, source: &str) -> Result<RowsProjection, ObjectError> {
+fn read_rows(
+    root: Node<'_, '_>,
+    source: &str,
+    format_enabled: bool,
+) -> Result<RowsProjection, ObjectError> {
     let mut column_count = 0;
     let mut row_count = unsigned(root, "vgRows").unwrap_or(0);
     let mut languages = BTreeSet::new();
@@ -310,6 +317,13 @@ fn read_rows(root: Node<'_, '_>, source: &str) -> Result<RowsProjection, ObjectE
     // even when the existing writer intentionally refuses that entire profile.
     let writable_formats = PlainFormats::read(root).ok();
     let writable_merges = merges(root).ok();
+    let cloneable_formats: Vec<_> = if format_enabled {
+        children(root, SPREADSHEET, "format")
+            .map(super::format_edit::cloneable_format)
+            .collect()
+    } else {
+        Vec::new()
+    };
     for (row_i, entry) in indexed(children(root, SPREADSHEET, "rowsItem"), "index", false)? {
         row_count = row_count.max(row_i.checked_add(1).ok_or_else(too_large)?);
         let row = required(entry, SPREADSHEET, "row")?;
@@ -349,13 +363,21 @@ fn read_rows(root: Node<'_, '_>, source: &str) -> Result<RowsProjection, ObjectE
                     }
                 }
             }
+            let format = unsigned(node, "f");
+            let format_editable = !editable_languages.is_empty()
+                && format
+                    .filter(|&i| i != 0)
+                    .and_then(|i| cloneable_formats.get((i - 1) as usize))
+                    .copied()
+                    .unwrap_or(false);
             cells.push(LayoutCell {
                 column,
-                format: unsigned(node, "f"),
+                format,
                 texts,
                 parameter,
                 value,
                 editable_languages,
+                format_editable: format_editable.then_some(true),
             });
         }
         rows.push(Row {
@@ -373,7 +395,7 @@ fn read_rows(root: Node<'_, '_>, source: &str) -> Result<RowsProjection, ObjectE
     })
 }
 
-fn read_layout(bytes: &[u8]) -> Result<Layout, ObjectError> {
+fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError> {
     let source = std::str::from_utf8(bytes).map_err(|_| EditError::InvalidXml)?;
     let doc = spreadsheet_xml(source)?;
     let root = doc.root_element();
@@ -385,7 +407,7 @@ fn read_layout(bytes: &[u8]) -> Result<Layout, ObjectError> {
         mut column_count,
         mut languages,
         rows,
-    } = read_rows(root, source)?;
+    } = read_rows(root, source, format_enabled)?;
     column_count = column_count.max(column_sets.iter().map(|set| set.size).max().unwrap_or(0));
     let merges = children(root, SPREADSHEET, "merge")
         .map(layout_merge)
@@ -473,6 +495,7 @@ impl ProjectSession {
         &self,
         id: &ObjectId,
         external: bool,
+        format_access: bool,
     ) -> Result<SpreadsheetLayout, ObjectError> {
         let target = if external {
             Target::ExternalSpreadsheet
@@ -480,10 +503,14 @@ impl ProjectSession {
             target_for_cell(id)
         };
         let source = self.template_source(id, target, TemplateText::spreadsheet_bytes)?;
-        let layout = read_layout(&source.bytes)?;
+        let format_writable = format_access
+            && source.state.writable
+            && super::format_edit::supported_source(&source, target);
+        let layout = read_layout(&source.bytes, format_writable)?;
         Ok(SpreadsheetLayout {
             snapshot: source.state.snapshot,
             writable: source.state.writable,
+            format_writable,
             paths: source
                 .state
                 .source_paths
@@ -514,7 +541,7 @@ mod tests {
 
     #[test]
     fn sparse_projection_respects_row_column_sets_merges_and_writer_permissions() {
-        let layout = read_layout(FIXTURE.as_bytes()).unwrap();
+        let layout = read_layout(FIXTURE.as_bytes(), true).unwrap();
         assert_eq!((layout.row_count, layout.column_count), (8, 4));
         assert_eq!(layout.column_sets[0].columns, vec![(0, 1)]);
         assert_eq!(layout.column_sets[1].columns, vec![(0, 2)]);
@@ -544,7 +571,7 @@ mod tests {
             "<merge><r>0</r>",
             "<merge><columnsID>0f728c31-e204-4a0d-847f-8a0e2ddef56b</columnsID><r>0</r>",
         );
-        let layout = read_layout(xml.as_bytes()).unwrap();
+        let layout = read_layout(xml.as_bytes(), false).unwrap();
         assert_eq!(layout.merges[0].columns_id, layout.column_sets[1].id);
         assert!(
             layout
@@ -557,12 +584,19 @@ mod tests {
 
     #[test]
     fn oversized_coordinates_and_duplicate_sparse_indexes_are_not_silently_truncated() {
-        assert!(read_layout(FIXTURE.replace("<vgRows>8", "<vgRows>100001").as_bytes()).is_err());
+        assert!(
+            read_layout(
+                FIXTURE.replace("<vgRows>8", "<vgRows>100001").as_bytes(),
+                false
+            )
+            .is_err()
+        );
         assert!(
             read_layout(
                 FIXTURE
                     .replace("<index>5</index><row>", "<index>0</index><row>")
-                    .as_bytes()
+                    .as_bytes(),
+                false
             )
             .is_err()
         );

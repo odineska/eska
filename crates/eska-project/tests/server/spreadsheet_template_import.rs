@@ -1028,3 +1028,62 @@ fn spreadsheet_pngs_are_lazy_snapshot_bound_and_available_in_read_only_mode() {
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_format_is_api_146_and_only_publishes_reviewed_copy_on_write() {
+    for (minor, writable, version, kind) in [
+        (145, true, "2.20", None),
+        (146, false, "2.20", None),
+        (146, true, "2.22", None),
+        (146, true, "2.20", Some("Document")),
+        (146, true, "2.20", Some("Report")),
+        (146, true, "2.20", Some("DataProcessor")),
+        (146, true, "2.22", Some("Document")),
+        (146, true, "2.20", None),
+    ] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("format");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, kind, version);
+        let body = CELL_BODY.replace("<tl>","<f>1</f><tl>").replace("</document>","<format><font>0</font><horizontalAlignment>Left</horizontalAlignment></format></document>");
+        fs::write(&payload, &body).unwrap();
+        let mut client = Client::new(&root, "ru");
+        let hello = client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"format-test","version":"1"},"allowPropertyEdits":writable}));
+        assert_eq!(
+            hello["capabilities"]["spreadsheetFormat"] == true,
+            minor == 146 && writable
+        );
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":match kind { None => "common-template:Sheet", Some("Document") => "document:Notice/template:Sheet", Some("Report") => "report:Notice/template:Sheet", _ => "data-processor:Notice/template:Sheet" }});
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        let allowed = minor == 146 && writable && version == "2.20";
+        assert_eq!(layout["formatWritable"], allowed);
+        args["snapshot"] = layout["snapshot"].clone();
+        args["cell"] = json!({"row":1,"column":0});
+        args["patch"] = json!({"backColor":"#DCEBFA","horizontalAlignment":"Right"});
+        let response = client.response("metadata/spreadsheetFormatPreview", &args);
+        if allowed {
+            let plan = &response["result"];
+            assert_eq!(plan["before"]["horizontalAlignment"], "Left");
+            assert_eq!(plan["after"]["backColor"], "#DCEBFA");
+            assert_eq!(plan["changed"], true);
+            assert_eq!(fs::read_to_string(&payload).unwrap(), body);
+            args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+            assert!(client.response("metadata/spreadsheetFormatApply", &args)["error"].is_object());
+            args["outputSnapshot"] = plan["outputSnapshot"].clone();
+            let result = client.request("metadata/spreadsheetFormatApply", &args);
+            assert_eq!(result["resultSnapshot"], plan["resultSnapshot"]);
+            args["generation"] = result["generation"].clone();
+            let layout = client.request("metadata/spreadsheetLayout", &args);
+            assert_eq!(layout["snapshot"], result["resultSnapshot"]);
+            assert_eq!(layout["layout"]["rows"][0]["cells"][0]["format"], 2);
+            assert_eq!(layout["layout"]["formats"][1]["backColor"], "#DCEBFA");
+            assert!(client.response("metadata/spreadsheetFormatApply", &args)["error"].is_object());
+        } else {
+            assert!(response["error"].is_object());
+            assert_eq!(fs::read_to_string(&payload).unwrap(), body);
+        }
+        client.finish();
+    }
+}
