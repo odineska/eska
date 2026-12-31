@@ -101,3 +101,13 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
     result["cell"] = args["cell"].clone();
     Ok(result)
 }
+
+pub(super) fn create(
+    project: &mut ProjectSession,
+    path: &Path,
+    apply: bool,
+) -> Result<Value, Value> {
+    let fields = ["schemaVersion", "spec", "prepared"];
+    let args = input(path, &fields[..if apply { 3 } else { 2 }])?;
+    crate::ide::spreadsheet_create(project, &args, apply)
+}

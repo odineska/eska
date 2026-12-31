@@ -4,9 +4,11 @@ use serde_json::{Value, json};
 pub(super) const READ: &str = "metadata.spreadsheet_read";
 pub(super) const PREVIEW: &str = "metadata.spreadsheet_preview";
 pub(super) const APPLY: &str = "metadata.spreadsheet_apply";
+pub(super) const CREATE_PREVIEW: &str = "metadata.spreadsheet_create_preview";
+pub(super) const CREATE_APPLY: &str = "metadata.spreadsheet_create_apply";
 
 pub(super) fn handles(name: &str) -> bool {
-    matches!(name, READ | PREVIEW | APPLY)
+    matches!(name, READ | PREVIEW | APPLY | CREATE_PREVIEW | CREATE_APPLY)
 }
 
 use eska_presentation::arguments::project::metadata::{
@@ -17,6 +19,10 @@ fn snapshot() -> Value {
 }
 
 pub(super) fn describe(name: &str, descriptor: &mut Value) {
+    if matches!(name, CREATE_PREVIEW | CREATE_APPLY) {
+        describe_creation(name, descriptor);
+        return;
+    }
     if name == READ {
         descriptor["inputSchema"]["properties"]["request"] = spreadsheet_read_schema();
         descriptor["outputSchema"] = json!({"type":"object","required":["schema_version","result"],
@@ -88,6 +94,9 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
         return failure["kind"].is_string() && failure["details"].is_object()
             || failure["code"].is_i64() && failure["message"].is_string();
     }
+    if matches!(name, CREATE_PREVIEW | CREATE_APPLY) {
+        return valid_creation(name, response, input);
+    }
     let request = &input["request"];
     let result = &response["result"];
     if result["objectId"] != request["objectId"]
@@ -141,4 +150,63 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
             }
         })
     }) && result["before"].is_object()
+}
+
+fn describe_creation(name: &str, descriptor: &mut Value) {
+    let apply = name == CREATE_APPLY;
+    let mut schema = json!({"type":"object","additionalProperties":false,
+        "required":["schemaVersion","spec"],"properties":{
+        "schemaVersion":{"const":1},"spec":{"type":"object","additionalProperties":false,
+        "required":["name","rows","columns","language"],"properties":{
+        "name":{"type":"string","minLength":1},"parent":{"type":["string","null"]},
+        "rows":{"type":"integer","minimum":0,"maximum":100_000},
+        "columns":{"type":"integer","minimum":1,"maximum":4096},"language":{"const":"ru"}}}}});
+    if apply {
+        schema["required"]
+            .as_array_mut()
+            .expect("array")
+            .push(json!("prepared"));
+        schema["properties"]["prepared"] = json!({"type":"object","required":["request","sourceSnapshot","identities","expectedOutputSnapshot"]});
+    }
+    descriptor["inputSchema"]["properties"]["request"] = schema;
+    descriptor["outputSchema"] = json!({"type":"object","required":["schema_version","result"],"properties":{"schema_version":{"const":1},"result":{"type":"object","required":["schemaVersion","objectId","changed","spec",if apply {"snapshot"} else {"prepared"}]}}});
+    descriptor["workflow"] = json!({"version":2,"backendNegotiated":false,"sameProject":true,
+      "previewTool":CREATE_PREVIEW,"applyTool":CREATE_APPLY,
+      "previewInput":{"field":"request","schemaFrom":{"tool":CREATE_PREVIEW,"pointer":"/inputSchema/properties/request"}},
+      "applyInput":{"field":"request","source":"originalPreviewInput","copyFromPreviewResponse":[{"from":"/result/prepared","to":"/prepared"}]},
+      "applyGuard":{"flag":"--allow-write","approval":"callerRequired","requireChanged":true}});
+    descriptor["errorSchema"] = super::workflow::error_schema();
+    descriptor["outcomes"] = json!({"automaticRetry":false,
+        "success":{"writeOutcome":if apply {"applied"} else {"notWritten"},"nextAction":if apply {"refreshState"} else {"reviewPreview"}},
+        "errors":[{"when":{"/error/details/writeOutcomeUnknown":true},"writeOutcome":"unknown","nextAction":"inspectState"},
+        {"when":{"/error/kind":"object_committed_refresh_required"},"writeOutcome":"committed","nextAction":"refreshState"},
+        {"when":{"/error/kind":"property_conflict"},"writeOutcome":"rejected","nextAction":"refreshAndReview"}],
+        "fallback":{"writeOutcome":if apply {"unknown"} else {"notWritten"},"nextAction":if apply {"inspectState"} else {"stop"}}});
+}
+
+fn valid_creation(name: &str, response: &Value, input: &Value) -> bool {
+    let result = &response["result"];
+    let spec = &input["request"]["spec"];
+    let actual = &result["spec"];
+    if result["schemaVersion"] != 1
+        || result["changed"] != true
+        || !result["objectId"].is_string()
+        || ["name", "parent", "rows", "columns", "language"]
+            .iter()
+            .any(|key| actual[*key] != spec[*key])
+    {
+        return false;
+    }
+    if name == CREATE_APPLY {
+        digest(&result["snapshot"])
+            && result["snapshot"] == input["request"]["prepared"]["expectedOutputSnapshot"]
+    } else {
+        result["valid"] == true
+            && result["files"].is_array()
+            && result["prepared"]["identities"].is_object()
+            && digest(&result["prepared"]["sourceSnapshot"])
+            && digest(&result["prepared"]["expectedOutputSnapshot"])
+            && result["prepared"]["request"]["name"] == spec["name"]
+            && result["prepared"]["request"]["parent"] == spec["parent"]
+    }
 }

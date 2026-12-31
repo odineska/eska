@@ -436,6 +436,24 @@ const TOOLS: &[Tool] = &[
         input_schema_from: Some("metadata.spreadsheet_read:result.requestSchemas.apply"),
         discovery_from: Some("metadata.spreadsheet_read"),
     },
+    Tool {
+        name: spreadsheet::CREATE_PREVIEW,
+        description: "Preview a new blank spreadsheet template (own configuration XML 2.20). Parent null for common; document/report/data-processor objectId otherwise. No source file.",
+        effect: "preview",
+        argv: &["metadata", "spreadsheet-create-preview", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: None,
+        discovery_from: None,
+    },
+    Tool {
+        name: spreadsheet::CREATE_APPLY,
+        description: "Create the reviewed blank spreadsheet with the same spec and prepared plan. Requires --allow-write and approval.",
+        effect: "write",
+        argv: &["metadata", "spreadsheet-create-apply", "-"],
+        fields: &[text("project", "project", false), body("request")],
+        input_schema_from: None,
+        discovery_from: Some("metadata.spreadsheet_create_preview"),
+    },
 ];
 
 impl Tool {

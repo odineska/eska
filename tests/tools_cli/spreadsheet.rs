@@ -210,3 +210,50 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
         apply["inputSchema"]["properties"]["request"]
     );
 }
+
+#[test]
+fn spreadsheet_creation_tools_make_empty_template_without_file_input() {
+    let (dir, _) = fixture();
+    let root = &dir.0;
+    let before = property_sample::files(&root.join("src"));
+    let mut req =
+        json!({"schemaVersion":1,"spec":{"name":"BlankAI","rows":10,"columns":8,"language":"ru"}});
+    let plan = edit(
+        root,
+        "metadata.spreadsheet_create_preview",
+        &req,
+        false,
+        true,
+    );
+    assert_eq!(plan["result"]["objectId"], "common-template:BlankAI");
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    req["prepared"] = plan["result"]["prepared"].clone();
+    edit(
+        root,
+        "metadata.spreadsheet_create_apply",
+        &req,
+        false,
+        false,
+    );
+    let mut wrong = req.clone();
+    wrong["spec"]["columns"] = json!(9);
+    edit(
+        root,
+        "metadata.spreadsheet_create_apply",
+        &wrong,
+        true,
+        false,
+    );
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    let created = edit(root, "metadata.spreadsheet_create_apply", &req, true, true);
+    assert_eq!(created["result"]["objectId"], plan["result"]["objectId"]);
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":"common-template:BlankAI","view":"overview"}),
+        true,
+    );
+    assert_eq!(overview["result"]["cellCount"], 0);
+    assert_eq!(overview["result"]["rowCount"], 10);
+    assert_eq!(overview["result"]["columnCount"], 8);
+    edit(root, "metadata.spreadsheet_create_apply", &req, true, false);
+}

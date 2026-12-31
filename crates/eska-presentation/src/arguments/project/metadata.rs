@@ -113,6 +113,10 @@ pub enum MetadataCommand {
     #[command(disable_help_flag = true)]
     SpreadsheetApply(InputArgs),
     #[command(disable_help_flag = true)]
+    SpreadsheetCreatePreview(InputArgs),
+    #[command(disable_help_flag = true)]
+    SpreadsheetCreateApply(InputArgs),
+    #[command(disable_help_flag = true)]
     CommonSpreadsheetCells(InputArgs),
     #[command(disable_help_flag = true)]
     CommonSpreadsheetCell(InputArgs),

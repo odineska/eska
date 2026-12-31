@@ -1087,3 +1087,48 @@ fn spreadsheet_format_is_api_146_and_only_publishes_reviewed_copy_on_write() {
         client.finish();
     }
 }
+
+#[test]
+fn blank_spreadsheet_creation_requires_api_147_and_exact_review() {
+    for (minor, writable) in [(146, true), (147, false), (147, true)] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("blank");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let config = root.join("src/Configuration.xml");
+        let initial = b"<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses' version='2.20'><Configuration uuid='11111111-1111-4111-8111-111111111111'><Properties><Name>Test</Name></Properties><ChildObjects/></Configuration></MetaDataObject>";
+        fs::write(&config, initial).unwrap();
+        let payload = root.join("src/CommonTemplates/Blank/Ext/Template.xml");
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"blank-test","version":"1"},"allowPropertyEdits":writable}));
+        let allowed = minor >= 147 && writable;
+        assert_eq!(hello["capabilities"]["spreadsheetCreate"] == true, allowed);
+        let open=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &open["projects"][0];
+        let mut args = json!({"sessionId":open["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"spec":{"name":"Blank","rows":10,"columns":8,"language":"ru"}});
+        let response = client.response("metadata/spreadsheetCreatePreview", &args);
+        if !allowed {
+            assert!(response["error"].is_object());
+            assert!(!payload.exists());
+            client.finish();
+            continue;
+        }
+        let plan = &response["result"];
+        assert_eq!(plan["objectId"], "common-template:Blank");
+        assert_eq!(fs::read(&config).unwrap(), initial);
+        args["prepared"] = plan["prepared"].clone();
+        args["spec"]["rows"] = json!(11);
+        assert!(client.response("metadata/spreadsheetCreateApply", &args)["error"].is_object());
+        assert!(!payload.exists());
+        args["spec"]["rows"] = json!(10);
+        let result = client.request("metadata/spreadsheetCreateApply", &args);
+        assert_eq!(result["objectId"], plan["objectId"]);
+        assert!(payload.exists());
+        args["generation"] = result["generation"].clone();
+        args["objectId"] = result["objectId"].clone();
+        let view = client.request("metadata/spreadsheetLayout", &args);
+        assert_eq!(view["layout"]["rowCount"], 10);
+        assert_eq!(view["layout"]["columnCount"], 8);
+        assert!(client.response("metadata/spreadsheetCreateApply", &args)["error"].is_object());
+        client.finish();
+    }
+}

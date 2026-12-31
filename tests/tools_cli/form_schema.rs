@@ -58,7 +58,8 @@ fn only_form_schema_advertises_nodes_and_owner_type_projections() {
     let list = |lang| invoke(without_backend(lang).arg("list"), None, true);
     let en = list("en");
     assert_eq!(en, list("ru"));
-    assert!(serde_json::to_vec(&en).unwrap().len() < 96 * 1024);
+    // Two additional structured creation tools; keep the full catalogue bounded.
+    assert!(serde_json::to_vec(&en).unwrap().len() < 104 * 1024);
     let tools = en["result"]["tools"].as_array().unwrap();
     let form = tools.iter().find(|tool| tool["name"] == TOOL).unwrap();
     for tool in tools {

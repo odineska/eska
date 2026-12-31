@@ -78,7 +78,7 @@ pub use list_members::{
     supports_characteristic_fields, supports_command_group, supports_field_links,
     supports_picture_reference,
 };
-pub use object_structure::HtmlCreationLanguage;
+pub use object_structure::{BlankSpreadsheetSpec, HtmlCreationLanguage};
 pub use query::{
     QueryApplyPlan, QueryDocument, QueryDocumentError, QueryDocumentKind, QueryEditorState,
     QueryOwnerFormat, QueryOwnerRestrictions, QueryProjection, QueryProjectionTarget,

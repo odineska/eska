@@ -36,6 +36,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/styleFontHeightOverrideApply"
                 | "metadata/spreadsheetCellApply"
                 | "metadata/spreadsheetFormatApply"
+                | "metadata/spreadsheetCreateApply"
                 | "metadata/externalSpreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
                 | "metadata/predefinedMoveApply"
@@ -63,6 +64,8 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
             | "metadata/spreadsheetLayout"
+            | "metadata/spreadsheetCreatePreview"
+            | "metadata/spreadsheetCreateApply"
             | "metadata/spreadsheetFormatPreview"
             | "metadata/spreadsheetFormatApply"
             | "metadata/externalSpreadsheetLayout"
@@ -392,6 +395,7 @@ fn has_writable_field(method: &str) -> bool {
 
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
+        "metadata/spreadsheetCreatePreview" | "metadata/spreadsheetCreateApply" => 147,
         "metadata/spreadsheetFormatPreview" | "metadata/spreadsheetFormatApply" => 146,
         "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => 145,
         "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => 144,
@@ -915,28 +919,23 @@ fn metadata_request(
         "metadata/externalSpreadsheetCellPreview" => {
             spreadsheet_cell(project, args, false, false, true)
         }
+        "metadata/spreadsheetCreatePreview" => {
+            check_pair_edit_access(writable, false)?;
+            spreadsheet_create(project, args, false)
+        }
         "metadata/spreadsheetFormatPreview" => {
             check_pair_edit_access(writable, false)?;
             spreadsheet_format(project, args, false)
         }
         "metadata/spreadsheetCellApply"
         | "metadata/externalSpreadsheetCellApply"
-        | "metadata/spreadsheetFormatApply" => {
+        | "metadata/spreadsheetFormatApply"
+        | "metadata/spreadsheetCreateApply" => {
             if state.event == u64::MAX {
                 return Err(domain("generation_exhausted", json!({})));
             }
             let generation = project.generation();
-            let result = if method == "metadata/spreadsheetFormatApply" {
-                spreadsheet_format(project, args, true)
-            } else {
-                spreadsheet_cell(
-                    project,
-                    args,
-                    false,
-                    true,
-                    method == "metadata/externalSpreadsheetCellApply",
-                )
-            };
+            let result = spreadsheet_mutation(project, method, args);
             let committed = result.as_ref().is_err_and(|failure| {
                 failure["data"]["kind"] == "object_committed_refresh_required"
             });
@@ -996,6 +995,24 @@ fn metadata_request(
             super::authoring::apply(session, state, project, method, args, events)
         }
         _ => metadata_read(labels, session, state, project, method, args, events),
+    }
+}
+
+fn spreadsheet_mutation(
+    project: &mut ProjectSession,
+    method: &str,
+    args: &Value,
+) -> Result<Value, Value> {
+    match method {
+        "metadata/spreadsheetCreateApply" => spreadsheet_create(project, args, true),
+        "metadata/spreadsheetFormatApply" => spreadsheet_format(project, args, true),
+        _ => spreadsheet_cell(
+            project,
+            args,
+            false,
+            true,
+            method == "metadata/externalSpreadsheetCellApply",
+        ),
     }
 }
 
@@ -1855,4 +1872,33 @@ fn support_files(project: &mut ProjectSession, args: &Value) -> Result<Value, Va
     Ok(
         json!({"objects":snapshot.objects,"files":snapshot.files.iter().map(|file| json!({"path":dto::path(&file.path),"objects":file.objects,"readOnly":file.read_only,"reason":file.reason,"mixed":file.mixed,"unknown":file.unknown})).collect::<Vec<_>>(),"diagnostics":snapshot.diagnostics,"freshness":"current"}),
     )
+}
+
+/// Same semantic creation operation is shared by RPC and direct CLI.
+pub fn spreadsheet_create(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::{
+        metadata_objects::PreparedObject, metadata_workspace::BlankSpreadsheetSpec,
+    };
+    let spec: BlankSpreadsheetSpec = params::decode(&args["spec"])?;
+    let mut result = if apply {
+        let prepared: PreparedObject = params::decode(&args["prepared"])?;
+        let outcome = project
+            .apply_create_blank_spreadsheet(&spec, &prepared)
+            .map_err(super::authoring::object_failure)?;
+        super::authoring::object_result(&outcome)
+    } else {
+        if args.get("prepared").is_some() {
+            return Err(error(-32602));
+        }
+        let plan = project
+            .preview_create_blank_spreadsheet(&spec)
+            .map_err(super::authoring::object_failure)?;
+        super::authoring::object_plan(&plan)
+    };
+    result["spec"] = json!(spec);
+    Ok(result)
 }

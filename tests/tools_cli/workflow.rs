@@ -115,6 +115,8 @@ fn workflow_discovery_is_locale_independent_and_limited_to_existing_pairs() {
                     | "metadata.role_rights_apply"
                     | "metadata.spreadsheet_preview"
                     | "metadata.spreadsheet_apply"
+                    | "metadata.spreadsheet_create_preview"
+                    | "metadata.spreadsheet_create_apply"
             )
         ) || PAIRS.iter().any(|(preview, apply, _, _)| {
             descriptor["name"] == *preview || descriptor["name"] == *apply

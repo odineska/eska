@@ -1723,3 +1723,6 @@ role-configuration-right-ThickClient = Thick client
 role-configuration-right-ThinClient = Thin client
 role-configuration-right-UpdateDataBaseConfiguration = Update database configuration
 role-configuration-right-WebClient = Web client
+
+metadata-spreadsheet-create-preview-about = Preview creation of a blank spreadsheet template
+metadata-spreadsheet-create-apply-about = Create a reviewed blank spreadsheet template

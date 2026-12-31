@@ -89,6 +89,12 @@ impl MetadataHandler<'_> {
     fn execute_scoped(&self, project: &mut ProjectSession) -> Result<Value, Value> {
         match &self.args.command {
             MetadataCommand::SpreadsheetRead(args) => spreadsheet::read(project, &args.input),
+            MetadataCommand::SpreadsheetCreatePreview(args) => {
+                spreadsheet::create(project, &args.input, false)
+            }
+            MetadataCommand::SpreadsheetCreateApply(args) => {
+                spreadsheet::create(project, &args.input, true)
+            }
             MetadataCommand::SpreadsheetPreview(args) => {
                 spreadsheet::edit(project, &args.input, false)
             }

@@ -1723,3 +1723,6 @@ role-configuration-right-ThickClient = Толстый клиент
 role-configuration-right-ThinClient = Тонкий клиент
 role-configuration-right-UpdateDataBaseConfiguration = Обновление конфигурации базы данных
 role-configuration-right-WebClient = Веб-клиент
+
+metadata-spreadsheet-create-preview-about = Предпросмотр создания пустого табличного макета
+metadata-spreadsheet-create-apply-about = Создать проверенный пустой табличный макет
