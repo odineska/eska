@@ -6426,3 +6426,73 @@ fn blank_spreadsheet_creation_rejects_unverified_profile_and_dimensions() {
     );
     assert!(!stand.source().join("CommonTemplates/Blank.xml").exists());
 }
+
+#[test]
+fn blank_spreadsheet_insert_cells_is_atomic_and_snapshot_bound() {
+    use crate::project::metadata_workspace::{NewCellContent, NewSpreadsheetCell};
+    let stand = Stand::new();
+    let mut workspace = stand.workspace();
+    let project = workspace.project_mut(&ProjectScope::Standalone).unwrap();
+    let spec = BlankSpreadsheetSpec {
+        name: "Insert".into(),
+        parent: None,
+        rows: 10,
+        columns: 8,
+        language: "ru".into(),
+    };
+    let plan = project.preview_create_blank_spreadsheet(&spec).unwrap();
+    let owner = project
+        .apply_create_blank_spreadsheet(&spec, &plan.prepared)
+        .unwrap()
+        .object_id
+        .unwrap();
+    let body = stand
+        .source()
+        .join("CommonTemplates/Insert/Ext/Template.xml");
+    let before = fs::read(&body).unwrap();
+    let view =
+        serde_json::to_value(project.spreadsheet_layout(&owner, false, true).unwrap()).unwrap();
+    let snapshot = view["snapshot"].as_str().unwrap();
+    let cells = [
+        NewSpreadsheetCell {
+            row: 0,
+            column: 0,
+            format_index: None,
+            patch: None,
+            content: NewCellContent::Text {
+                text: "Заголовок".into(),
+            },
+        },
+        NewSpreadsheetCell {
+            row: 0,
+            column: 3,
+            format_index: None,
+            patch: None,
+            content: NewCellContent::Parameter {
+                name: "Товар".into(),
+                detail: Some("Номенклатура".into()),
+            },
+        },
+    ];
+    let reviewed = project
+        .insert_spreadsheet_cells(&owner, snapshot, &cells, None)
+        .unwrap();
+    assert_eq!(reviewed.inserted, 2);
+    assert_eq!(fs::read(&body).unwrap(), before);
+    assert!(
+        project
+            .insert_spreadsheet_cells(&owner, snapshot, &cells, Some("bad"))
+            .is_err()
+    );
+    assert_eq!(fs::read(&body).unwrap(), before);
+    let applied = project
+        .insert_spreadsheet_cells(&owner, snapshot, &cells, Some(&reviewed.output_snapshot))
+        .unwrap();
+    assert_eq!(applied.result_snapshot, reviewed.result_snapshot);
+    assert_ne!(fs::read(&body).unwrap(), before);
+    assert!(
+        project
+            .insert_spreadsheet_cells(&owner, snapshot, &cells, Some(&reviewed.output_snapshot))
+            .is_err()
+    );
+}

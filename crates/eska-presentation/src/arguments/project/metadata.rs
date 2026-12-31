@@ -15,7 +15,8 @@ pub use authoring::{
 };
 pub use creation::{AddArgs, CreationKind, CreationSchemaArgs, CreationTypeArgs, DateFractions};
 pub use eska_project_core::project::metadata_workspace::{
-    role_rights_request_schemas, spreadsheet_edit_schema, spreadsheet_read_schema,
+    role_rights_request_schemas, spreadsheet_authoring_schema, spreadsheet_edit_schema,
+    spreadsheet_read_schema,
 };
 pub use role_rights_discovery::{valid_role_rights_pair, valid_role_rights_request};
 

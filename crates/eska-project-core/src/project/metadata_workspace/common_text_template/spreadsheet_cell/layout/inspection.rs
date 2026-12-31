@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 mod schema;
-pub use schema::{spreadsheet_edit_schema, spreadsheet_read_schema};
+pub use schema::{spreadsheet_authoring_schema, spreadsheet_edit_schema, spreadsheet_read_schema};
 
 const DEFAULT_LIMIT: usize = 64;
 const MAX_LIMIT: usize = 100;
@@ -59,6 +59,7 @@ pub struct SpreadsheetInspection {
     pub snapshot: String,
     pub writable: bool,
     pub format_writable: bool,
+    pub insert_writable: bool,
     pub paths: Vec<PathBuf>,
     pub view: InspectionView,
     #[serde(flatten)]
@@ -395,6 +396,7 @@ impl ProjectSession {
             snapshot,
             writable,
             format_writable,
+            insert_writable,
             paths,
             layout,
         } = self.spreadsheet_layout(id, external, true)?;
@@ -408,7 +410,7 @@ impl ProjectSession {
         let mut content = page(&layout, request)?;
         if matches!(request.view, InspectionView::Overview) {
             content["requestSchemas"] = if writable {
-                json!({"preview":spreadsheet_edit_schema(false,format_writable), "apply":spreadsheet_edit_schema(true,format_writable)})
+                json!({"preview":spreadsheet_authoring_schema(false,format_writable,insert_writable), "apply":spreadsheet_authoring_schema(true,format_writable,insert_writable)})
             } else {
                 json!({})
             };
@@ -418,6 +420,7 @@ impl ProjectSession {
             snapshot,
             writable,
             format_writable,
+            insert_writable,
             paths,
             view: request.view,
             content,

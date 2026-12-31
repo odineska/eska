@@ -1,10 +1,13 @@
 //! Limited XML editor for one existing localized plain-text cell.
 mod format_edit;
+mod insert;
 pub use format_edit::{SpreadsheetFormatEdit, SpreadsheetFormatPatch};
+pub use insert::{InsertedCellAddress, NewCellContent, NewSpreadsheetCell, SpreadsheetInsertEdit};
 mod layout;
 pub use layout::{
     InspectionRange, InspectionView, SpreadsheetInspection, SpreadsheetInspectionQuery,
-    SpreadsheetLayout, SpreadsheetPictures, spreadsheet_edit_schema, spreadsheet_read_schema,
+    SpreadsheetLayout, SpreadsheetPictures, spreadsheet_authoring_schema, spreadsheet_edit_schema,
+    spreadsheet_read_schema,
 };
 
 use super::{

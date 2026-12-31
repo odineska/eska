@@ -420,7 +420,7 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: spreadsheet::PREVIEW,
-        description: "Preview one text or format edit using the current snapshot and advertised cell capability. No writes.",
+        description: "Preview a text or format edit, or insertCells batch of absent cells, using current snapshot and advertised capability. No writes.",
         effect: "preview",
         argv: &["metadata", "spreadsheet-preview", "-"],
         fields: &[text("project", "project", false), body("request")],

@@ -25,7 +25,7 @@ impl SpreadsheetFormatPatch {
             self.horizontal_alignment.as_deref(),
         ]
     }
-    fn validate(&self) -> Result<(), ObjectError> {
+    pub(super) fn validate(&self) -> Result<(), ObjectError> {
         let rgb = |value: &str| {
             value.len() == 7
                 && value.starts_with('#')

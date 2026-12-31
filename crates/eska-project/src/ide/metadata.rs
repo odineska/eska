@@ -37,6 +37,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/spreadsheetCellApply"
                 | "metadata/spreadsheetFormatApply"
                 | "metadata/spreadsheetCreateApply"
+                | "metadata/spreadsheetInsertApply"
                 | "metadata/externalSpreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
                 | "metadata/predefinedMoveApply"
@@ -64,6 +65,8 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
             | "metadata/spreadsheetLayout"
+            | "metadata/spreadsheetInsertPreview"
+            | "metadata/spreadsheetInsertApply"
             | "metadata/spreadsheetCreatePreview"
             | "metadata/spreadsheetCreateApply"
             | "metadata/spreadsheetFormatPreview"
@@ -395,6 +398,7 @@ fn has_writable_field(method: &str) -> bool {
 
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
+        "metadata/spreadsheetInsertPreview" | "metadata/spreadsheetInsertApply" => 148,
         "metadata/spreadsheetCreatePreview" | "metadata/spreadsheetCreateApply" => 147,
         "metadata/spreadsheetFormatPreview" | "metadata/spreadsheetFormatApply" => 146,
         "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => 145,
@@ -908,9 +912,13 @@ fn metadata_request(
         "metadata/spreadsheetPictures"
         | "metadata/externalSpreadsheetPictures"
         | "metadata/spreadsheetLayout"
-        | "metadata/externalSpreadsheetLayout" => {
-            spreadsheet_projection(project, method, args, minor >= 146 && writable)
-        }
+        | "metadata/externalSpreadsheetLayout" => spreadsheet_projection(
+            project,
+            method,
+            args,
+            minor >= 146 && writable,
+            minor >= 148 && writable,
+        ),
         "metadata/spreadsheetCells" => spreadsheet_cells(project, args, false),
         "metadata/externalSpreadsheetCells" => spreadsheet_cells(project, args, true),
         "metadata/spreadsheetCell" => spreadsheet_cell(project, args, true, false, false),
@@ -919,23 +927,22 @@ fn metadata_request(
         "metadata/externalSpreadsheetCellPreview" => {
             spreadsheet_cell(project, args, false, false, true)
         }
-        "metadata/spreadsheetCreatePreview" => {
+        "metadata/spreadsheetCreatePreview"
+        | "metadata/spreadsheetFormatPreview"
+        | "metadata/spreadsheetInsertPreview" => {
             check_pair_edit_access(writable, false)?;
-            spreadsheet_create(project, args, false)
-        }
-        "metadata/spreadsheetFormatPreview" => {
-            check_pair_edit_access(writable, false)?;
-            spreadsheet_format(project, args, false)
+            spreadsheet_mutation(project, method, args, false)
         }
         "metadata/spreadsheetCellApply"
         | "metadata/externalSpreadsheetCellApply"
         | "metadata/spreadsheetFormatApply"
-        | "metadata/spreadsheetCreateApply" => {
+        | "metadata/spreadsheetCreateApply"
+        | "metadata/spreadsheetInsertApply" => {
             if state.event == u64::MAX {
                 return Err(domain("generation_exhausted", json!({})));
             }
             let generation = project.generation();
-            let result = spreadsheet_mutation(project, method, args);
+            let result = spreadsheet_mutation(project, method, args, true);
             let committed = result.as_ref().is_err_and(|failure| {
                 failure["data"]["kind"] == "object_committed_refresh_required"
             });
@@ -1002,15 +1009,23 @@ fn spreadsheet_mutation(
     project: &mut ProjectSession,
     method: &str,
     args: &Value,
+    apply: bool,
 ) -> Result<Value, Value> {
     match method {
-        "metadata/spreadsheetCreateApply" => spreadsheet_create(project, args, true),
-        "metadata/spreadsheetFormatApply" => spreadsheet_format(project, args, true),
+        "metadata/spreadsheetCreateApply" | "metadata/spreadsheetCreatePreview" => {
+            spreadsheet_create(project, args, apply)
+        }
+        "metadata/spreadsheetFormatApply" | "metadata/spreadsheetFormatPreview" => {
+            spreadsheet_format(project, args, apply)
+        }
+        "metadata/spreadsheetInsertApply" | "metadata/spreadsheetInsertPreview" => {
+            spreadsheet_insert(project, args, apply)
+        }
         _ => spreadsheet_cell(
             project,
             args,
             false,
-            true,
+            apply,
             method == "metadata/externalSpreadsheetCellApply",
         ),
     }
@@ -1021,6 +1036,7 @@ fn spreadsheet_projection(
     method: &str,
     args: &Value,
     format_access: bool,
+    insert_access: bool,
 ) -> Result<Value, Value> {
     match method {
         "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => {
@@ -1047,6 +1063,9 @@ fn spreadsheet_projection(
                 )
                 .map_err(super::authoring::object_failure)?;
             let mut result = json!(layout);
+            if !insert_access {
+                result["insertWritable"] = json!(false);
+            }
             result["paths"] = json!(
                 layout
                     .paths
@@ -1901,4 +1920,40 @@ pub fn spreadsheet_create(
     };
     result["spec"] = json!(spec);
     Ok(result)
+}
+
+/// Shared RPC/CLI insertion of an atomic batch of previously absent cells.
+pub fn spreadsheet_insert(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::NewSpreadsheetCell;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let cells: Vec<NewSpreadsheetCell> = params::decode(&args["cells"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .insert_spreadsheet_cells(&id, snapshot, &cells, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
 }

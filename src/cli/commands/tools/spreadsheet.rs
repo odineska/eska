@@ -12,7 +12,7 @@ pub(super) fn handles(name: &str) -> bool {
 }
 
 use eska_presentation::arguments::project::metadata::{
-    spreadsheet_edit_schema, spreadsheet_read_schema,
+    spreadsheet_authoring_schema, spreadsheet_read_schema,
 };
 fn snapshot() -> Value {
     json!({"type":"string","pattern":"^[a-f0-9]{64}$"})
@@ -29,17 +29,18 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
             "properties":{"schema_version":{"const":1},"result":{"type":"object",
               "required":["objectId","snapshot","writable","formatWritable","view","paths"],
               "properties":{"objectId":{"type":"string"},"snapshot":snapshot(),
-                "writable":{"type":"boolean"},"formatWritable":{"type":"boolean"},
+                "writable":{"type":"boolean"},"formatWritable":{"type":"boolean"},"insertWritable":{"type":"boolean"},
                 "view":{"enum":["overview","areas","parameters","cells","drawings","columns","rows","merges","formats","fonts","lines","pictures"]},"paths":{"type":"array"},
                 "items":{"type":"array"},"nextOffset":{"type":["integer","null"]},
                 "total":{"type":"integer"},"formats":{"type":"array"}}}}});
     } else {
         descriptor["inputSchema"]["properties"]["request"] =
-            spreadsheet_edit_schema(name == APPLY, true);
+            spreadsheet_authoring_schema(name == APPLY, true, true);
         descriptor["outputSchema"] = json!({"type":"object","required":["schema_version","result"],
           "properties":{"schema_version":{"const":1},"result":{"type":"object",
-            "required":["objectId","operation","cell","snapshot","outputSnapshot","resultSnapshot","before","after","changed","paths"],
-            "properties":{"objectId":{"type":"string"},"operation":{"enum":["text","format"]},
+            "required":["objectId","operation","snapshot","outputSnapshot","resultSnapshot","changed","paths"],
+            "allOf":[{"if":{"properties":{"operation":{"const":"insertCells"}}},"then":{"required":["cells","inserted"]},"else":{"required":["cell","before","after"]}}],
+            "properties":{"objectId":{"type":"string"},"operation":{"enum":["text","format","insertCells"]},"cells":{"type":"array"},"inserted":{"type":"integer"},
               "cell":{"type":"object"},"snapshot":snapshot(),"outputSnapshot":snapshot(),
               "resultSnapshot":snapshot(),"changed":{"type":"boolean"},"paths":{"type":"array"}}}}});
         descriptor["workflow"] = json!({
@@ -127,13 +128,27 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
             && result.get("nextOffset").is_some();
     }
     if result["operation"] != request["operation"]
-        || result["cell"] != request["cell"]
+        || (request["operation"] != "insertCells" && result["cell"] != request["cell"])
         || !digest(&result["outputSnapshot"])
         || !digest(&result["resultSnapshot"])
         || !result["changed"].is_boolean()
         || name == APPLY && result["outputSnapshot"] != request["outputSnapshot"]
     {
         return false;
+    }
+    if request["operation"] == "insertCells" {
+        return request["cells"]
+            .as_array()
+            .zip(result["cells"].as_array())
+            .is_some_and(|(requested, actual)| {
+                requested.len() == actual.len()
+                    && result["inserted"] == requested.len()
+                    && requested
+                        .iter()
+                        .zip(actual)
+                        .all(|(r, a)| r["row"] == a["row"] && r["column"] == a["column"])
+            })
+            && result["changed"] == true;
     }
     if request["operation"] == "text" {
         return result["before"].is_string() && result["after"] == request["text"];

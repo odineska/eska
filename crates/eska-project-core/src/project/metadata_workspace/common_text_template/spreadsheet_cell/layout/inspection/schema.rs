@@ -35,6 +35,44 @@ pub fn spreadsheet_read_schema() -> Value {
       ]
     })
 }
+fn format_patch_schema() -> Value {
+    json!({"type":"object","additionalProperties":false,"minProperties":1,
+        "properties":{"backColor":{"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"},
+        "textColor":{"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"},
+        "horizontalAlignment":{"enum":["Left","Center","Right"]}}})
+}
+
+fn insert_branch(apply: bool) -> Value {
+    let content = json!({"oneOf":[
+       {"type":"object","additionalProperties":false,"required":["kind","text"],"properties":{"kind":{"enum":["text","template"]},"text":{"type":"string","maxLength":16384}}},
+       {"type":"object","additionalProperties":false,"required":["kind","name"],"properties":{"kind":{"const":"parameter"},"name":{"type":"string","minLength":1,"maxLength":128},"detailParameter":{"type":"string","minLength":1,"maxLength":128}}},
+       {"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"const":"styleOnly"}}}
+    ]});
+    let mut cell = address(false);
+    cell["properties"]["formatIndex"] = json!({"type":"integer","minimum":1,"maximum":50_000});
+    cell["properties"]["patch"] = format_patch_schema();
+    cell["properties"]["content"] = content;
+    cell["required"]
+        .as_array_mut()
+        .expect("address required")
+        .push(json!("content"));
+    cell["not"] = json!({"required":["formatIndex","patch"]});
+    let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},
+        "snapshot":snapshot(),"operation":{"const":"insertCells"},"cells":{"type":"array","minItems":1,"maxItems":512,"items":cell}});
+    let mut required = vec![
+        "schemaVersion",
+        "objectId",
+        "snapshot",
+        "operation",
+        "cells",
+    ];
+    if apply {
+        properties["outputSnapshot"] = snapshot();
+        required.push("outputSnapshot");
+    }
+    json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
+}
+
 fn edit_branch(text: bool, apply: bool) -> Value {
     let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},
         "snapshot":snapshot(),"operation":{"const": if text {"text"} else {"format"}},"cell":address(text)});
@@ -43,10 +81,7 @@ fn edit_branch(text: bool, apply: bool) -> Value {
         properties["text"] = json!({"type":"string","maxLength":16384});
         required.push("text");
     } else {
-        properties["patch"] = json!({"type":"object","additionalProperties":false,"minProperties":1,
-            "properties":{"backColor":{"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"},
-            "textColor":{"type":"string","pattern":"^#[0-9A-Fa-f]{6}$"},
-            "horizontalAlignment":{"enum":["Left","Center","Right"]}}});
+        properties["patch"] = format_patch_schema();
         required.push("patch");
     }
     if apply {
@@ -56,11 +91,29 @@ fn edit_branch(text: bool, apply: bool) -> Value {
     json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
 }
 
-#[must_use]
-pub fn spreadsheet_edit_schema(apply: bool, format_writable: bool) -> Value {
+fn edit_branches(apply: bool, format_writable: bool) -> Vec<Value> {
     let mut branches = vec![edit_branch(true, apply)];
     if format_writable {
         branches.push(edit_branch(false, apply));
+    }
+    branches
+}
+
+#[must_use]
+pub fn spreadsheet_edit_schema(apply: bool, format_writable: bool) -> Value {
+    json!({"oneOf":edit_branches(apply,format_writable)})
+}
+
+/// Public authoring operation schemas discovered from the exact source profile.
+#[must_use]
+pub fn spreadsheet_authoring_schema(
+    apply: bool,
+    format_writable: bool,
+    insert_writable: bool,
+) -> Value {
+    let mut branches = edit_branches(apply, format_writable);
+    if insert_writable {
+        branches.push(insert_branch(apply));
     }
     json!({"oneOf":branches})
 }

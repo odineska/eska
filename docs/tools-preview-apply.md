@@ -537,3 +537,38 @@ preview может не поместиться в следующий вызов.
 Повторная запись по устаревшему плану отклоняется. После успешной записи
 используйте новый `result.objectId` в `metadata.spreadsheet_read`.
 Создание пустого листа не означает поддержку всех структурных правок.
+
+
+### Пакетное заполнение новых ячеек
+
+Для подходящих макетов обзор возвращает `insertWritable: true` и
+ветку `insertCells` в схемах существующих инструментов
+`metadata.spreadsheet_preview` и `metadata.spreadsheet_apply`.
+Операция создаёт только отсутствующие ячейки: до 512 разных координат
+в пределах объявленных размеров, без перезаписи существующих ячеек
+или частей объединений. Координаты с нуля. Подтверждённый профиль:
+собственная конфигурация XML 2.20 и язык макета `ru`.
+
+```json
+{
+  "request": {
+    "schemaVersion": 1,
+    "objectId": "common-template:ПечатнаяФорма",
+    "snapshot": "<снимок из spreadsheet_read>",
+    "operation": "insertCells",
+    "cells": [
+      {"row": 0, "column": 0, "content": {"kind": "text", "text": "Заголовок"}},
+      {"row": 0, "column": 2, "content": {"kind": "parameter", "name": "Товар", "detailParameter": "Номенклатура"}},
+      {"row": 0, "column": 4, "content": {"kind": "template", "text": "Счет [Номер]"}},
+      {"row": 2, "column": 6, "content": {"kind": "styleOnly"}, "patch": {"backColor": "#DCEBFA"}}
+    ]
+  }
+}
+```
+
+Вместо точечного `patch` можно явно указать 1-based `formatIndex`
+из страницы `formats`; тип заполнения должен быть совместим. Для
+`styleOnly` требуется формат или patch. Preview возвращает точные
+координаты и число добавляемых ячеек, результат-снимок и `outputSnapshot`.
+Apply передаёт неизменённый запрос + `outputSnapshot` с `--allow-write`;
+конфликт любого адреса отклоняет весь пакет. Сырой XML не нужен.

@@ -77,9 +77,10 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
         "snapshot",
         "text",
         "patch",
+        "cells",
         "outputSnapshot",
     ];
-    let args = input(path, &fields[..if apply { 8 } else { 7 }])?;
+    let args = input(path, &fields[..if apply { 9 } else { 8 }])?;
     let operation = args["operation"]
         .as_str()
         .ok_or_else(|| failure("invalid_request"))?;
@@ -87,6 +88,22 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
         return Err(failure("invalid_request"));
     }
     let external = is_external(project);
+    if operation == "insertCells" {
+        if external
+            || args.get("cell").is_some()
+            || args.get("text").is_some()
+            || args.get("patch").is_some()
+        {
+            return Err(failure("invalid_request"));
+        }
+        let mut result = crate::ide::spreadsheet_insert(project, &args, apply)?;
+        result["objectId"] = args["objectId"].clone();
+        result["operation"] = args["operation"].clone();
+        return Ok(result);
+    }
+    if args.get("cells").is_some() {
+        return Err(failure("invalid_request"));
+    }
     let mut result = match operation {
         "text" if args.get("patch").is_none() => {
             crate::ide::spreadsheet_cell(project, &args, false, apply, external)

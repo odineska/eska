@@ -201,14 +201,20 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
         json!({"schemaVersion":1,"objectId":ID,"view":"overview"}),
         true,
     );
-    assert_eq!(
-        overview["result"]["requestSchemas"]["preview"],
-        preview["inputSchema"]["properties"]["request"]
-    );
-    assert_eq!(
-        overview["result"]["requestSchemas"]["apply"],
-        apply["inputSchema"]["properties"]["request"]
-    );
+    assert_eq!(overview["result"]["insertWritable"], false);
+    for (name, descriptor) in [("preview", preview), ("apply", apply)] {
+        let dynamic = overview["result"]["requestSchemas"][name]["oneOf"]
+            .as_array()
+            .unwrap();
+        let offered = descriptor["inputSchema"]["properties"]["request"]["oneOf"]
+            .as_array()
+            .unwrap();
+        assert_eq!(dynamic.as_slice(), &offered[..2]);
+        assert_eq!(
+            offered[2]["properties"]["operation"]["const"],
+            "insertCells"
+        );
+    }
 }
 
 #[test]
@@ -256,4 +262,82 @@ fn spreadsheet_creation_tools_make_empty_template_without_file_input() {
     assert_eq!(overview["result"]["rowCount"], 10);
     assert_eq!(overview["result"]["columnCount"], 8);
     edit(root, "metadata.spreadsheet_create_apply", &req, true, false);
+}
+
+#[test]
+fn spreadsheet_insert_tools_build_typed_sparse_cells_from_blank() {
+    let (dir, _) = fixture();
+    let root = &dir.0;
+    let mut create =
+        json!({"schemaVersion":1,"spec":{"name":"InsertAI","rows":10,"columns":8,"language":"ru"}});
+    let plan = edit(
+        root,
+        "metadata.spreadsheet_create_preview",
+        &create,
+        false,
+        true,
+    );
+    create["prepared"] = plan["result"]["prepared"].clone();
+    edit(
+        root,
+        "metadata.spreadsheet_create_apply",
+        &create,
+        true,
+        true,
+    );
+    let id = "common-template:InsertAI";
+    let before = property_sample::files(&root.join("src"));
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"overview"}),
+        true,
+    );
+    assert_eq!(overview["result"]["insertWritable"], true);
+    assert_eq!(
+        overview["result"]["requestSchemas"]["preview"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"insertCells","cells":[
+        {"row":0,"column":0,"content":{"kind":"text","text":"Заголовок"}},
+        {"row":0,"column":2,"content":{"kind":"parameter","name":"Товар","detailParameter":"Номенклатура"}},
+        {"row":0,"column":4,"content":{"kind":"template","text":"Счет [Номер]"}},
+        {"row":2,"column":6,"content":{"kind":"styleOnly"},"patch":{"backColor":"#DCEBFA"}},
+        {"row":4,"column":1,"content":{"kind":"text","text":"Подвал"}}
+    ]});
+    let plan = edit(root, "metadata.spreadsheet_preview", &req, false, true);
+    assert_eq!(plan["result"]["inserted"], 5);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    req["outputSnapshot"] = plan["result"]["outputSnapshot"].clone();
+    edit(root, "metadata.spreadsheet_apply", &req, false, false);
+    let mut wrong = req.clone();
+    wrong["cells"][0]["column"] = json!(1);
+    edit(root, "metadata.spreadsheet_apply", &wrong, true, false);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    let result = edit(root, "metadata.spreadsheet_apply", &req, true, true);
+    assert_eq!(
+        result["result"]["resultSnapshot"],
+        plan["result"]["resultSnapshot"]
+    );
+    let cells = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"cells","snapshot":result["result"]["resultSnapshot"]}),
+        true,
+    );
+    assert_eq!(cells["result"]["total"], 5);
+    assert_eq!(cells["result"]["items"][1]["cell"]["parameter"], "Товар");
+    assert_eq!(
+        cells["result"]["items"][1]["cell"]["detailParameter"],
+        "Номенклатура"
+    );
+    assert_eq!(
+        cells["result"]["items"][2]["cell"]["texts"]["ru"],
+        "Счет [Номер]"
+    );
+    edit(root, "metadata.spreadsheet_apply", &req, true, false);
+    req["snapshot"] = result["result"]["resultSnapshot"].clone();
+    req.as_object_mut().unwrap().remove("outputSnapshot");
+    edit(root, "metadata.spreadsheet_preview", &req, false, false);
 }

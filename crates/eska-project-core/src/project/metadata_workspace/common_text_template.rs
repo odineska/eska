@@ -12,10 +12,11 @@ mod style_color;
 pub use style_color::{StyleColorEdit, StyleColorOverride, StyleOverrideKind, StyleOverrideRow};
 mod spreadsheet_cell;
 pub use spreadsheet_cell::{
-    InspectionRange, InspectionView, SpreadsheetCellAddress, SpreadsheetCellCursor,
-    SpreadsheetCellEdit, SpreadsheetCellPage, SpreadsheetCellState, SpreadsheetFormatEdit,
-    SpreadsheetFormatPatch, SpreadsheetInspection, SpreadsheetInspectionQuery, SpreadsheetLayout,
-    SpreadsheetPictures, spreadsheet_edit_schema, spreadsheet_read_schema,
+    InsertedCellAddress, InspectionRange, InspectionView, NewCellContent, NewSpreadsheetCell,
+    SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit, SpreadsheetCellPage,
+    SpreadsheetCellState, SpreadsheetFormatEdit, SpreadsheetFormatPatch, SpreadsheetInsertEdit,
+    SpreadsheetInspection, SpreadsheetInspectionQuery, SpreadsheetLayout, SpreadsheetPictures,
+    spreadsheet_authoring_schema, spreadsheet_edit_schema, spreadsheet_read_schema,
 };
 
 use std::{

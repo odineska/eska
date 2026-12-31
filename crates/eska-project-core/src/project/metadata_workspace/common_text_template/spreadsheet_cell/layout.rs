@@ -13,7 +13,7 @@ mod inspection;
 pub use drawings::SpreadsheetPictures;
 pub use inspection::{
     InspectionRange, InspectionView, SpreadsheetInspection, SpreadsheetInspectionQuery,
-    spreadsheet_edit_schema, spreadsheet_read_schema,
+    spreadsheet_authoring_schema, spreadsheet_edit_schema, spreadsheet_read_schema,
 };
 
 const MAX_LAYOUT_CELLS: usize = 50_000;
@@ -28,6 +28,7 @@ pub struct SpreadsheetLayout {
     /// Overall source write permission; a cell additionally needs an editable language.
     writable: bool,
     format_writable: bool,
+    insert_writable: bool,
     pub paths: Vec<PathBuf>,
     layout: Layout,
 }
@@ -35,6 +36,8 @@ pub struct SpreadsheetLayout {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Layout {
+    #[serde(skip)]
+    insert_ready: bool,
     row_count: u32,
     column_count: u32,
     default_format: Option<u32>,
@@ -502,6 +505,9 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
     }
     let mut format_text_budget = 128 * 1024;
     Ok(Layout {
+        insert_ready: format_enabled
+            && super::insert::supports_layout(root)
+            && merges.iter().all(|m| m.columns_id.is_none()),
         row_count,
         column_count,
         default_format: unsigned(root, "defaultFormatIndex"),
@@ -563,6 +569,7 @@ impl ProjectSession {
             snapshot: source.state.snapshot,
             writable: source.state.writable,
             format_writable,
+            insert_writable: format_writable && layout.insert_ready,
             paths: source
                 .state
                 .source_paths

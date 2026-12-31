@@ -1132,3 +1132,56 @@ fn blank_spreadsheet_creation_requires_api_147_and_exact_review() {
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_insert_rpc_negotiates_148_and_is_atomic() {
+    for (minor, writable) in [(147, true), (148, false), (148, true)] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("insert");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, None, "2.20");
+        let blank = concat!(
+            "<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\">",
+            "<languageSettings><currentLanguage>ru</currentLanguage><defaultLanguage>ru</defaultLanguage><languageInfo><id>ru</id></languageInfo></languageSettings>",
+            "<columns><size>8</size></columns><rowsItem><index>0</index><row><empty>true</empty></row></rowsItem>",
+            "<templateMode>true</templateMode><defaultFormatIndex>1</defaultFormatIndex><height>10</height><vgRows>10</vgRows><format><width>72</width></format></document>"
+        );
+        fs::write(&payload, blank).unwrap();
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"insert-test","version":"1"},"allowPropertyEdits":writable}));
+        let allowed = minor >= 148 && writable;
+        assert_eq!(hello["capabilities"]["spreadsheetInsert"] == true, allowed);
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"common-template:Sheet"});
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        assert_eq!(layout["insertWritable"], allowed);
+        args["snapshot"] = layout["snapshot"].clone();
+        args["cells"] = json!([{"row":0,"column":0,"content":{"kind":"text","text":"Новая"}},{"row":1,"column":2,"content":{"kind":"parameter","name":"Товар"}}]);
+        let response = client.response("metadata/spreadsheetInsertPreview", &args);
+        if !allowed {
+            assert!(response["error"].is_object());
+            assert_eq!(fs::read_to_string(&payload).unwrap(), blank);
+            client.finish();
+            continue;
+        }
+        let plan = &response["result"];
+        assert_eq!(plan["inserted"], 2);
+        assert_eq!(fs::read_to_string(&payload).unwrap(), blank);
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(client.response("metadata/spreadsheetInsertApply", &args)["error"].is_object());
+        assert_eq!(fs::read_to_string(&payload).unwrap(), blank);
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let result = client.request("metadata/spreadsheetInsertApply", &args);
+        assert_eq!(result["resultSnapshot"], plan["resultSnapshot"]);
+        args["generation"] = result["generation"].clone();
+        let view = client.request("metadata/spreadsheetLayout", &args);
+        assert_eq!(
+            view["layout"]["rows"][0]["cells"][0]["texts"]["ru"],
+            "Новая"
+        );
+        assert_eq!(view["layout"]["rows"][1]["cells"][0]["parameter"], "Товар");
+        assert!(client.response("metadata/spreadsheetInsertApply", &args)["error"].is_object());
+        client.finish();
+    }
+}
