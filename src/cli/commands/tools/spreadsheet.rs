@@ -30,8 +30,8 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
               "required":["objectId","snapshot","writable","formatWritable","view","paths"],
               "properties":{"objectId":{"type":"string"},"snapshot":snapshot(),
                 "writable":{"type":"boolean"},"formatWritable":{"type":"boolean"},"insertWritable":{"type":"boolean"},"styleWritable":{"type":"boolean"},"geometryWritable":{"type":"boolean"},"regionsWritable":{"type":"boolean"},"drawingsWritable":{"type":"boolean"},
-                "view":{"enum":["overview","areas","parameters","cells","drawings","columns","rows","merges","formats","fonts","lines","pictures"]},"paths":{"type":"array"},
-                "items":{"type":"array"},"nextOffset":{"type":["integer","null"]},
+                "view":{"enum":["overview","areas","parameters","cells","drawings","columns","rows","merges","formats","fonts","lines","pictures","references"]},"paths":{"type":"array"},
+                "items":{"type":"array"},"referenceItemSchema":{"type":"object"},"nextOffset":{"type":["integer","null"]},"scanComplete":{"type":"boolean"},"dynamicReferencesUnknown":{"const":true},"scanScope":{"const":"modulesMentioningTemplate"},"scannedModules":{"type":"integer"},"skippedModules":{"type":"integer"},"scanBounded":{"type":"boolean"},
                 "total":{"type":"integer"},"formats":{"type":"array"}}}}});
     } else {
         descriptor["inputSchema"]["properties"]["request"] =
@@ -89,6 +89,40 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
         "fallback":{"writeOutcome":if apply {"unknown"} else {"notWritten"},"nextAction":if apply {"inspectState"} else {"stop"}}});
 }
 
+fn valid_reference_page(request: &Value, result: &Value) -> bool {
+    let Some((kind, name)) = request["query"].as_str().and_then(|q| q.split_once(':')) else {
+        return false;
+    };
+    result["kind"] == kind
+        && result["name"] == name
+        && result["offset"].as_u64() == Some(request["offset"].as_u64().unwrap_or(0))
+        && result["scanScope"] == "modulesMentioningTemplate"
+        && result["dynamicReferencesUnknown"] == true
+        && result["scanComplete"].is_boolean()
+        && result["scanBounded"].is_boolean()
+        && ["scannedModules", "skippedModules", "scannedBytes"]
+            .into_iter()
+            .all(|k| result[k].is_u64())
+        && result["items"].as_array().is_some_and(|hits| {
+            hits.iter().all(|hit| {
+                hit["relativePath"]
+                    .as_str()
+                    .is_some_and(|path| !path.is_empty())
+                    && digest(&hit["sourceSnapshot"])
+                    && hit["line"].is_u64()
+                    && hit["column"]
+                        .as_u64()
+                        .zip(hit["endColumn"].as_u64())
+                        .is_some_and(|(start, end)| start < end)
+                    && matches!(
+                        hit["confidence"].as_str(),
+                        Some("explicitTemplate" | "candidate")
+                    )
+                    && hit["syntax"].is_string()
+            })
+        })
+}
+
 fn digest(value: &Value) -> bool {
     value.as_str().is_some_and(|v| {
         v.len() == 64
@@ -126,6 +160,9 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
             return result["rowCount"].is_u64()
                 && result["columnCount"].is_u64()
                 && result["requestSchemas"].is_object();
+        }
+        if request["view"] == "references" && !valid_reference_page(request, result) {
+            return false;
         }
         return result["items"]
             .as_array()

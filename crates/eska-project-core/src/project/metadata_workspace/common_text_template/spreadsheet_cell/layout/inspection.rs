@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+mod references;
 mod schema;
 pub use schema::{
     spreadsheet_authoring_schema, spreadsheet_edit_schema, spreadsheet_full_schema,
@@ -33,6 +34,7 @@ pub enum InspectionView {
     Fonts,
     Lines,
     Pictures,
+    References,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize)]
@@ -85,10 +87,16 @@ impl SpreadsheetInspectionQuery {
             .is_some_and(|limit| !(1..=MAX_LIMIT).contains(&limit))
             || self.offset.is_some_and(|offset| offset > 250_000)
             || self.offset.unwrap_or(0) > 0 && self.snapshot.is_none()
-            || self
-                .query
-                .as_ref()
-                .is_some_and(|q| q.is_empty() || q.len() > 256 || q.contains('\0'))
+            || self.query.as_ref().is_some_and(|q| {
+                q.is_empty()
+                    || q.len()
+                        > if matches!(self.view, InspectionView::References) {
+                            512
+                        } else {
+                            256
+                        }
+                    || q.contains('\0')
+            })
             || self.query.is_some()
                 && !matches!(
                     self.view,
@@ -96,7 +104,9 @@ impl SpreadsheetInspectionQuery {
                         | InspectionView::Parameters
                         | InspectionView::Areas
                         | InspectionView::Drawings
+                        | InspectionView::References
                 )
+            || matches!(self.view, InspectionView::References) && self.query.is_none()
             || self.range.is_some()
                 && !matches!(
                     self.view,
@@ -384,7 +394,7 @@ fn page(layout: &Layout, request: &SpreadsheetInspectionQuery) -> Result<Value, 
                 page.add(|| json!(picture));
             }
         }
-        InspectionView::Overview => return Err(invalid_query()),
+        InspectionView::Overview | InspectionView::References => return Err(invalid_query()),
     }
     Ok(page.finish(layout))
 }
@@ -419,8 +429,13 @@ impl ProjectSession {
         {
             return Err(EditError::Conflict.into());
         }
-        let mut content = page(&layout, request)?;
+        let mut content = if matches!(request.view, InspectionView::References) {
+            references::read(self, id, &layout, request)?
+        } else {
+            page(&layout, request)?
+        };
         if matches!(request.view, InspectionView::Overview) {
+            content["referenceItemSchema"] = schema::reference_item_schema();
             content["requestSchemas"] = if writable {
                 json!({"preview":spreadsheet_full_schema(false,format_writable,insert_writable,style_writable,geometry_writable,regions_writable,drawings_writable), "apply":spreadsheet_full_schema(true,format_writable,insert_writable,style_writable,geometry_writable,regions_writable,drawings_writable)})
             } else {

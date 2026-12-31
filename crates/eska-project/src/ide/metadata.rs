@@ -69,6 +69,7 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
             | "metadata/spreadsheetLayout"
+            | "metadata/spreadsheetReferences"
             | "metadata/spreadsheetDrawingsPreview"
             | "metadata/spreadsheetDrawingsApply"
             | "metadata/spreadsheetRegionsPreview"
@@ -410,6 +411,7 @@ fn has_writable_field(method: &str) -> bool {
 
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
+        "metadata/spreadsheetReferences" => 153,
         "metadata/spreadsheetDrawingsPreview" | "metadata/spreadsheetDrawingsApply" => 152,
         "metadata/spreadsheetRegionsPreview" | "metadata/spreadsheetRegionsApply" => 151,
         "metadata/spreadsheetGeometryPreview" | "metadata/spreadsheetGeometryApply" => 150,
@@ -925,6 +927,7 @@ fn metadata_request(
 ) -> Result<Value, Value> {
     check_metadata_request(project, state, method, args)?;
     match method {
+        "metadata/spreadsheetReferences" => spreadsheet_references(project, args),
         "metadata/spreadsheetPictures"
         | "metadata/externalSpreadsheetPictures"
         | "metadata/spreadsheetLayout"
@@ -2116,6 +2119,42 @@ pub fn spreadsheet_regions(
 }
 
 /// Shared RPC and CLI reviewed native picture and parameter drawing authoring.
+fn spreadsheet_references(project: &ProjectSession, args: &Value) -> Result<Value, Value> {
+    use eska_project_core::project::{
+        ProjectType,
+        metadata_workspace::{InspectionView, SpreadsheetInspectionQuery},
+    };
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let query: String = params::decode(&args["query"])?;
+    let offset = args.get("offset").map(params::decode).transpose()?;
+    let limit = args.get("limit").map(params::decode).transpose()?;
+    let request = SpreadsheetInspectionQuery {
+        view: InspectionView::References,
+        snapshot: Some(snapshot.to_owned()),
+        offset,
+        limit,
+        range: None,
+        query: Some(query),
+    };
+    let external = matches!(
+        project.project().configuration().project_type(),
+        ProjectType::Report | ProjectType::Processing
+    );
+    let result = project
+        .spreadsheet_inspection(&id, external, &request)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
 pub fn spreadsheet_drawings(
     project: &mut ProjectSession,
     args: &Value,

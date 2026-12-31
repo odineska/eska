@@ -1,5 +1,6 @@
 //! Proven global access chains use ESKA's own lexical scopes and reviewed platform aliases.
 
+pub mod layout_references;
 mod lex;
 mod scope;
 

@@ -655,3 +655,64 @@ fn spreadsheet_drawings_tools_define_placeholder_and_parameter_drawing() {
     assert_eq!(drawings["result"]["items"][1]["valueKind"], "emptyString");
     assert_eq!(drawings["result"]["items"][1]["parameter"], "ФИО");
 }
+
+#[test]
+fn spreadsheet_references_tools_match_bsl_syntax_without_writing_source() {
+    let (dir, body) = fixture();
+    let root = &dir.0;
+    let module = root.join("src/Ext/ManagedApplicationModule.bsl");
+    fs::create_dir_all(module.parent().unwrap()).unwrap();
+    let source = "\u{feff}A = ПолучитьОбщийМакет(\"AIPrint\").ПолучитьОбласть(\"Шапка\");\r\nB = Другой.ПолучитьОбласть(\"Шапка\");\r\nC = ПолучитьОбщийМакет(\"Чужой\").ПолучитьОбласть(\"Шапка\");\r\n// Макет.ПолучитьОбласть(\"Шапка\");\r\nD = ПолучитьОбщийМакет(\"AIPrint\").ПолучитьОбласть(\"Шапка\").Параметры.Сумма;\r\n";
+    fs::write(&module, source).unwrap();
+    fs::write(
+        module.with_file_name("UnrelatedModule.bsl"),
+        "A = Макет.ПолучитьОбласть(\"Шапка\");",
+    )
+    .unwrap();
+    let original = fs::read(&body).unwrap();
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":ID,"view":"overview"}),
+        true,
+    );
+    let snapshot = overview["result"]["snapshot"].clone();
+    let mut request = json!({"schemaVersion":1,"objectId":ID,"view":"references","query":"area:Шапка","snapshot":snapshot,"limit":2});
+    let result = read(root, request.clone(), true);
+    let page = &result["result"];
+    assert_eq!(page["total"], 3);
+    assert_eq!(page["scanComplete"], true);
+    assert_eq!(page["dynamicReferencesUnknown"], true);
+    assert_eq!(page["scanScope"], "modulesMentioningTemplate");
+    assert_eq!(page["items"][0]["confidence"], "explicitTemplate");
+    assert_eq!(page["items"][0]["line"], 0);
+    assert_eq!(
+        page["items"][0]["relativePath"],
+        "Ext/ManagedApplicationModule.bsl"
+    );
+    assert_eq!(page["items"][1]["confidence"], "candidate");
+    assert_eq!(page["nextOffset"], 2);
+    request["offset"] = json!(2);
+    let result = read(root, request.clone(), true);
+    assert_eq!(result["result"]["items"][0]["line"], 4);
+    assert!(result["result"]["nextOffset"].is_null());
+    request["offset"] = json!(0);
+    request["query"] = json!("parameter:Сумма");
+    let result = read(root, request.clone(), true);
+    assert_eq!(result["result"]["total"], 1);
+    assert_eq!(
+        result["result"]["items"][0]["confidence"],
+        "explicitTemplate"
+    );
+    fs::write(module.with_file_name("ProtectedModule.bin"), b"protected").unwrap();
+    request["query"] = json!("area:Шапка");
+    let incomplete = read(root, request.clone(), true);
+    assert_eq!(incomplete["result"]["scanComplete"], false);
+    assert_eq!(incomplete["result"]["skippedModules"], 1);
+    request["query"] = json!("area:НеСуществует");
+    read(root, request.clone(), false);
+    request["query"] = json!("area:Шапка");
+    request["snapshot"] = json!("0".repeat(64));
+    read(root, request, false);
+    assert_eq!(fs::read(&body).unwrap(), original);
+    assert_eq!(fs::read_to_string(&module).unwrap(), source);
+}

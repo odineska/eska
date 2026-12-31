@@ -20,7 +20,7 @@ pub fn spreadsheet_read_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"required":["schemaVersion","objectId","view"],
       "properties":{
         "schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},
-        "view":{"enum":["overview","areas","parameters","cells","drawings","columns","rows","merges","formats","fonts","lines","pictures"]},"snapshot":snapshot(),
+        "view":{"enum":["overview","areas","parameters","cells","drawings","columns","rows","merges","formats","fonts","lines","pictures","references"]},"snapshot":snapshot(),
         "offset":{"type":"integer","minimum":0,"maximum":250_000,"default":0},
         "limit":{"type":"integer","minimum":1,"maximum":100,"default":64},
         "query":{"type":"string","minLength":1,"maxLength":256},
@@ -30,10 +30,17 @@ pub fn spreadsheet_read_schema() -> Value {
       "allOf":[
         {"if":{"properties":{"view":{"const":"overview"}}},"then":{"not":{"anyOf":[{"required":["offset"]},{"required":["limit"]},{"required":["query"]},{"required":["range"]}]}}},
         {"if":{"properties":{"view":{"enum":["areas","drawings"]}}},"then":{"not":{"required":["range"]}}},
+        {"if":{"properties":{"view":{"const":"references"}}},"then":{"required":["query"],"not":{"required":["range"]},"properties":{"query":{"pattern":"^(area|parameter|detail|drawing):.+"}}}},
         {"if":{"properties":{"view":{"enum":["columns","rows","merges","formats","fonts","lines","pictures"]}}},"then":{"not":{"anyOf":[{"required":["range"]},{"required":["query"]}]}}},
         {"if":{"required":["offset"],"properties":{"offset":{"minimum":1}}},"then":{"required":["snapshot"]}}
       ]
     })
+}
+pub(super) fn reference_item_schema() -> Value {
+    json!({"type":"object","required":["relativePath","sourceSnapshot","line","column","endColumn","confidence","syntax"],"properties":{
+        "relativePath":{"type":"string"},"sourceSnapshot":snapshot(),"line":{"type":"integer","minimum":0},
+        "column":{"type":"integer","minimum":0},"endColumn":{"type":"integer","minimum":0},
+        "confidence":{"enum":["explicitTemplate","candidate"]},"syntax":{"type":"string"}}})
 }
 fn format_patch_schema() -> Value {
     json!({"type":"object","additionalProperties":false,"minProperties":1,

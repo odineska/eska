@@ -1400,3 +1400,57 @@ fn spreadsheet_drawings_rpc_negotiates_152_and_preserves_exact_names() {
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_references_rpc_negotiates_153_and_works_read_only() {
+    for minor in [152, 153] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("references");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, None, "2.20");
+        let blank = concat!(
+            "<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\">",
+            "<columns><size>8</size></columns><rowsItem><index>0</index><row><empty>true</empty></row></rowsItem>",
+            "<namedItem><name>Шапка</name><area><type>Rows</type><beginRow>0</beginRow><endRow>1</endRow><beginColumn>-1</beginColumn><endColumn>-1</endColumn></area></namedItem>",
+            "<templateMode>true</templateMode><height>10</height><vgRows>10</vgRows></document>"
+        );
+        fs::write(&payload, blank).unwrap();
+        // The fixture's source lives beside the descriptor; use its declared root.
+        let module = payload
+            .ancestors()
+            .nth(4)
+            .unwrap()
+            .join("Ext/ManagedApplicationModule.bsl");
+        fs::create_dir_all(module.parent().unwrap()).unwrap();
+        fs::write(
+            &module,
+            "A = ПолучитьОбщийМакет(\"Sheet\").ПолучитьОбласть(\"Шапка\");",
+        )
+        .unwrap();
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"references-test","version":"1"},"allowPropertyEdits":false}));
+        assert_eq!(
+            hello["capabilities"]["spreadsheetReferences"] == true,
+            minor >= 153
+        );
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"common-template:Sheet"});
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        args["snapshot"] = layout["snapshot"].clone();
+        args["query"] = json!("area:Шапка");
+        let response = client.response("metadata/spreadsheetReferences", &args);
+        if minor == 153 {
+            let result = &response["result"];
+            assert_eq!(result["total"], 1);
+            assert_eq!(result["items"][0]["confidence"], "explicitTemplate");
+            assert_eq!(result["dynamicReferencesUnknown"], true);
+            args["snapshot"] = json!(snapshot_bytes(b"wrong"));
+            assert!(client.response("metadata/spreadsheetReferences", &args)["error"].is_object());
+        } else {
+            assert!(response["error"].is_object());
+        }
+        assert_eq!(fs::read_to_string(&payload).unwrap(), blank);
+        client.finish();
+    }
+}
