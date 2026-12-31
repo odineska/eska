@@ -8,6 +8,9 @@ use super::{
 };
 use std::collections::BTreeSet;
 
+mod drawings;
+pub use drawings::SpreadsheetPictures;
+
 const MAX_LAYOUT_CELLS: usize = 50_000;
 const MAX_LAYOUT_TEXT: usize = 2 * 1024 * 1024;
 const MAX_LAYOUT_ROWS: u32 = 100_000;
@@ -40,6 +43,8 @@ struct Layout {
     languages: Vec<String>,
     drawing_count: usize,
     picture_count: usize,
+    drawings: Vec<drawings::Drawing>,
+    pictures: Vec<drawings::Picture>,
 }
 
 #[derive(Debug, Serialize)]
@@ -69,6 +74,11 @@ struct Format {
     right_border: Option<u32>,
     top_border: Option<u32>,
     bottom_border: Option<u32>,
+    drawing_border: Option<u32>,
+    drawing_have_left_border: Option<bool>,
+    drawing_have_top_border: Option<bool>,
+    drawing_have_right_border: Option<bool>,
+    drawing_have_bottom_border: Option<bool>,
     hidden: Option<bool>,
     indent: Option<i32>,
 }
@@ -174,6 +184,11 @@ impl Format {
             right_border: unsigned(node, "rightBorder"),
             top_border: unsigned(node, "topBorder"),
             bottom_border: unsigned(node, "bottomBorder"),
+            drawing_border: unsigned(node, "drawingBorder"),
+            drawing_have_left_border: flag(node, "drawingHaveLeftBorder"),
+            drawing_have_top_border: flag(node, "drawingHaveTopBorder"),
+            drawing_have_right_border: flag(node, "drawingHaveRightBorder"),
+            drawing_have_bottom_border: flag(node, "drawingHaveBottomBorder"),
             hidden: flag(node, "hidden"),
             indent: integer(node, "indent"),
         }
@@ -390,6 +405,25 @@ fn read_layout(bytes: &[u8]) -> Result<Layout, ObjectError> {
             column_count = column_count.max(column.checked_add(1).ok_or_else(too_large)?);
         }
     }
+    let mut drawing_text_budget = 128 * 1024;
+    let drawings = drawings::drawings(root, &mut drawing_text_budget);
+    for drawing in &drawings {
+        row_count = row_count.max(
+            drawing
+                .begin_row
+                .max(drawing.end_row)
+                .checked_add(1)
+                .ok_or_else(too_large)?,
+        );
+        column_count = column_count.max(
+            drawing
+                .begin_column
+                .max(drawing.end_column)
+                .checked_add(1)
+                .ok_or_else(too_large)?,
+        );
+    }
+    let pictures = drawings::pictures(root);
     if row_count > MAX_LAYOUT_ROWS || column_count > MAX_LAYOUT_COLUMNS {
         return Err(too_large());
     }
@@ -426,6 +460,8 @@ fn read_layout(bytes: &[u8]) -> Result<Layout, ObjectError> {
         languages: languages.into_iter().collect(),
         drawing_count: children(root, SPREADSHEET, "drawing").count(),
         picture_count: children(root, SPREADSHEET, "picture").count(),
+        drawings,
+        pictures,
     })
 }
 

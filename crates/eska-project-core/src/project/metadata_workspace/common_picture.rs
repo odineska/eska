@@ -387,7 +387,7 @@ fn initial_wrapper(version: &str) -> String {
     )
 }
 
-fn validate_png(bytes: &[u8]) -> Result<CommonPng, ObjectError> {
+pub(super) fn validate_png(bytes: &[u8]) -> Result<CommonPng, ObjectError> {
     let invalid_png = |_| invalid("picture", "invalid_png");
     if bytes.len() > MAX_COMMON_PNG_BYTES || !bytes.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82") {
         return Err(invalid("picture", "invalid_png"));

@@ -985,3 +985,46 @@ fn spreadsheet_layout_negotiates_144_and_is_read_only_until_exact_cell_apply() {
         }
     }
 }
+
+#[test]
+fn spreadsheet_pngs_are_lazy_snapshot_bound_and_available_in_read_only_mode() {
+    let dir = support::TestDir::new();
+    let root = dir.0.join("drawing");
+    create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+    let (_, payload) = cell_fixture(&root, Some("Document"), "2.20");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAG0lEQVR4nGO4IK/9nxTMgA5GDRg1YJgYMAoYAGugLiDhQUo8AAAAAElFTkSuQmCC";
+    let body = CELL_BODY.replace("</document>", &format!("<picture><index>0</index><picture t='false'>{png}</picture></picture><drawing><drawingType>Picture</drawingType><id>1</id><beginRow>1</beginRow><beginRowOffset>0</beginRowOffset><endRow>2</endRow><endRowOffset>0</endRowOffset><beginColumn>0</beginColumn><beginColumnOffset>0</beginColumnOffset><endColumn>1</endColumn><endColumnOffset>0</endColumnOffset><zOrder>1</zOrder><pictureIndex>1</pictureIndex><pictureSize>Proportionally</pictureSize></drawing></document>"));
+    fs::write(&payload, &body).unwrap();
+    for minor in [144, 145] {
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"spreadsheet-pictures","version":"1"},"allowPropertyEdits":false}));
+        assert_eq!(
+            hello["capabilities"]["spreadsheetPictures"] == true,
+            minor == 145
+        );
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"document:Notice/template:Sheet"});
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        assert_eq!(layout["writable"], false);
+        assert_eq!(layout["layout"]["pictures"][0]["available"], true);
+        assert_eq!(layout["layout"]["drawings"][0]["pictureIndex"], 1);
+        assert!(!layout.to_string().contains(png));
+        args["snapshot"] = layout["snapshot"].clone();
+        args["pictureIndices"] = json!([1, 2]);
+        let response = client.response("metadata/spreadsheetPictures", &args);
+        if minor == 144 {
+            assert_eq!(response["error"]["code"], -32601);
+        } else {
+            let pictures = &response["result"]["pictures"];
+            assert_eq!(pictures[0]["status"], "ready");
+            assert_eq!(pictures[0]["data"], png);
+            assert_eq!(pictures[0]["width"], 16);
+            assert_eq!(pictures[1]["status"], "missing");
+            args["snapshot"] = json!(snapshot_bytes(b"stale"));
+            assert!(client.response("metadata/spreadsheetPictures", &args)["error"].is_object());
+        }
+        assert_eq!(fs::read_to_string(&payload).unwrap(), body);
+        client.finish();
+    }
+}

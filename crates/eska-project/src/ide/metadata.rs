@@ -63,6 +63,8 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetCells"
             | "metadata/spreadsheetLayout"
             | "metadata/externalSpreadsheetLayout"
+            | "metadata/spreadsheetPictures"
+            | "metadata/externalSpreadsheetPictures"
             | "metadata/spreadsheetCellPreview"
             | "metadata/spreadsheetCellApply"
             | "metadata/externalSpreadsheetCell"
@@ -371,6 +373,7 @@ fn has_writable_field(method: &str) -> bool {
 
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
+        "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => 145,
         "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => 144,
         "metadata/documentFormWizard" => 114,
         "metadata/styleFontHeightOverride"
@@ -878,21 +881,10 @@ fn metadata_request(
 ) -> Result<Value, Value> {
     check_metadata_request(project, state, method, args)?;
     match method {
-        "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => {
-            let id = params::decode(&args["objectId"])?;
-            let layout = project
-                .spreadsheet_layout(&id, method == "metadata/externalSpreadsheetLayout")
-                .map_err(super::authoring::object_failure)?;
-            let mut result = json!(layout);
-            result["paths"] = json!(
-                layout
-                    .paths
-                    .iter()
-                    .map(|path| dto::path(path))
-                    .collect::<Vec<_>>()
-            );
-            Ok(result)
-        }
+        "metadata/spreadsheetPictures"
+        | "metadata/externalSpreadsheetPictures"
+        | "metadata/spreadsheetLayout"
+        | "metadata/externalSpreadsheetLayout" => spreadsheet_projection(project, method, args),
         "metadata/spreadsheetCells" => spreadsheet_cells(project, args, false),
         "metadata/externalSpreadsheetCells" => spreadsheet_cells(project, args, true),
         "metadata/spreadsheetCell" => spreadsheet_cell(project, args, true, false, false),
@@ -972,6 +964,45 @@ fn metadata_request(
             super::authoring::apply(session, state, project, method, args, events)
         }
         _ => metadata_read(labels, session, state, project, method, args, events),
+    }
+}
+
+fn spreadsheet_projection(
+    project: &ProjectSession,
+    method: &str,
+    args: &Value,
+) -> Result<Value, Value> {
+    match method {
+        "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => {
+            let id = params::decode(&args["objectId"])?;
+            let indices: Vec<u32> = params::decode(&args["pictureIndices"])?;
+            let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+            project
+                .spreadsheet_pictures(
+                    &id,
+                    method == "metadata/externalSpreadsheetPictures",
+                    snapshot,
+                    &indices,
+                )
+                .map(|result| json!(result))
+                .map_err(super::authoring::object_failure)
+        }
+        "metadata/spreadsheetLayout" | "metadata/externalSpreadsheetLayout" => {
+            let id = params::decode(&args["objectId"])?;
+            let layout = project
+                .spreadsheet_layout(&id, method == "metadata/externalSpreadsheetLayout")
+                .map_err(super::authoring::object_failure)?;
+            let mut result = json!(layout);
+            result["paths"] = json!(
+                layout
+                    .paths
+                    .iter()
+                    .map(|path| dto::path(path))
+                    .collect::<Vec<_>>()
+            );
+            Ok(result)
+        }
+        _ => Err(error(-32601)),
     }
 }
 

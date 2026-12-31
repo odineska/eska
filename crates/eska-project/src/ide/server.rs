@@ -215,6 +215,9 @@ impl Server {
     }
 
     fn authoring_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 145 {
+            capabilities["spreadsheetPictures"] = json!(true);
+        }
         if self.client_minor >= 144 {
             capabilities["spreadsheetLayout"] = json!(true);
         }

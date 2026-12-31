@@ -1,6 +1,6 @@
 //! Limited XML editor for one existing localized plain-text cell.
 mod layout;
-pub use layout::SpreadsheetLayout;
+pub use layout::{SpreadsheetLayout, SpreadsheetPictures};
 
 use super::{
     EditError, FileChange, Guard, ObjectError, ObjectId, ProjectSession, SPREADSHEET, Source,
