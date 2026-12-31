@@ -2,11 +2,13 @@
 mod format_edit;
 mod geometry;
 mod insert;
+mod regions;
 mod structure;
 mod style_book;
 pub use format_edit::{SpreadsheetFormatEdit, SpreadsheetFormatPatch};
 pub use geometry::{GeometryRequest, SpreadsheetGeometryEdit};
 pub use insert::{InsertedCellAddress, NewCellContent, NewSpreadsheetCell, SpreadsheetInsertEdit};
+pub use regions::{RegionsRequest, SpreadsheetRegionsEdit};
 pub use style_book::{SpreadsheetStyleBookEdit, StyleBookRequest};
 mod layout;
 pub use layout::{

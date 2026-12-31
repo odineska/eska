@@ -13,12 +13,13 @@ pub use style_color::{StyleColorEdit, StyleColorOverride, StyleOverrideKind, Sty
 mod spreadsheet_cell;
 pub use spreadsheet_cell::{
     GeometryRequest, InsertedCellAddress, InspectionRange, InspectionView, NewCellContent,
-    NewSpreadsheetCell, SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit,
-    SpreadsheetCellPage, SpreadsheetCellState, SpreadsheetFormatEdit, SpreadsheetFormatPatch,
-    SpreadsheetGeometryEdit, SpreadsheetInsertEdit, SpreadsheetInspection,
-    SpreadsheetInspectionQuery, SpreadsheetLayout, SpreadsheetPictures, SpreadsheetStyleBookEdit,
-    StyleBookRequest, spreadsheet_authoring_schema, spreadsheet_edit_schema,
-    spreadsheet_full_schema, spreadsheet_read_schema, spreadsheet_static_schema,
+    NewSpreadsheetCell, RegionsRequest, SpreadsheetCellAddress, SpreadsheetCellCursor,
+    SpreadsheetCellEdit, SpreadsheetCellPage, SpreadsheetCellState, SpreadsheetFormatEdit,
+    SpreadsheetFormatPatch, SpreadsheetGeometryEdit, SpreadsheetInsertEdit, SpreadsheetInspection,
+    SpreadsheetInspectionQuery, SpreadsheetLayout, SpreadsheetPictures, SpreadsheetRegionsEdit,
+    SpreadsheetStyleBookEdit, StyleBookRequest, spreadsheet_authoring_schema,
+    spreadsheet_edit_schema, spreadsheet_full_schema, spreadsheet_read_schema,
+    spreadsheet_static_schema,
 };
 
 use std::{

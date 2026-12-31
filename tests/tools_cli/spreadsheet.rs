@@ -220,6 +220,7 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
             offered.contains(&json!("insertCells"))
                 && offered.contains(&json!("defineStyles"))
                 && offered.contains(&json!("configureGeometry"))
+                && offered.contains(&json!("editRegions"))
         );
     }
 }
@@ -305,7 +306,7 @@ fn spreadsheet_insert_tools_build_typed_sparse_cells_from_blank() {
             .as_array()
             .unwrap()
             .len(),
-        5
+        6
     );
     let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"insertCells","cells":[
         {"row":0,"column":0,"content":{"kind":"text","text":"Заголовок"}},
@@ -509,4 +510,80 @@ fn spreadsheet_geometry_tools_create_scoped_column_sets_and_rows_from_blank() {
     let noop = json!({"schemaVersion":1,"objectId":id,"snapshot":current,"operation":"configureGeometry","geometry":{"columnSets":[],"rows":[{"row":2,"scope":{"existing":detail}}]}});
     let plan = edit(root, "metadata.spreadsheet_preview", &noop, false, true);
     assert_eq!(plan["result"]["changed"], false);
+}
+
+#[test]
+fn spreadsheet_regions_tools_preserve_covered_style_only_cells_and_named_areas() {
+    let (dir, _) = fixture();
+    let root = &dir.0;
+    let mut create_request = json!({"schemaVersion":1,"spec":{"name":"RegionsAI","rows":10,"columns":8,"language":"ru"}});
+    let plan = edit(
+        root,
+        "metadata.spreadsheet_create_preview",
+        &create_request,
+        false,
+        true,
+    );
+    create_request["prepared"] = plan["result"]["prepared"].clone();
+    edit(
+        root,
+        "metadata.spreadsheet_create_apply",
+        &create_request,
+        true,
+        true,
+    );
+    let id = "common-template:RegionsAI";
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"overview"}),
+        true,
+    );
+    assert_eq!(overview["result"]["regionsWritable"], true);
+    let mut cells = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"insertCells","cells":[
+       {"row":0,"column":0,"content":{"kind":"text","text":"Заголовок"}},
+       {"row":0,"column":1,"content":{"kind":"styleOnly"},"patch":{"backColor":"#DCEBFA"}},
+       {"row":1,"column":0,"content":{"kind":"parameter","name":"Товар"}}
+    ]});
+    let plan = edit(root, "metadata.spreadsheet_preview", &cells, false, true);
+    cells["outputSnapshot"] = plan["result"]["outputSnapshot"].clone();
+    let applied = edit(root, "metadata.spreadsheet_apply", &cells, true, true);
+    let snapshot = applied["result"]["resultSnapshot"].clone();
+    let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":snapshot,"operation":"editRegions","regions":{
+       "areas":[{"name":"Шапка","kind":"Rows","beginRow":0,"endRow":0,"beginColumn":-1,"endColumn":-1}],
+       "merges":[{"row":0,"column":0,"endRow":0,"endColumn":2}],"removeAreas":[],"unmerge":[]}});
+    let before = property_sample::files(&root.join("src"));
+    let plan = edit(root, "metadata.spreadsheet_preview", &req, false, true);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    req["outputSnapshot"] = plan["result"]["outputSnapshot"].clone();
+    edit(root, "metadata.spreadsheet_apply", &req, false, false);
+    let mut forged = req.clone();
+    forged["regions"]["merges"][0]["endColumn"] = json!(3);
+    edit(root, "metadata.spreadsheet_apply", &forged, true, false);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    let applied = edit(root, "metadata.spreadsheet_apply", &req, true, true);
+    assert_eq!(
+        applied["result"]["resultSnapshot"],
+        plan["result"]["resultSnapshot"]
+    );
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"overview"}),
+        true,
+    );
+    assert_eq!(overview["result"]["cellCount"], 3);
+    assert_eq!(overview["result"]["mergeCount"], 1);
+    assert_eq!(overview["result"]["areaCount"], 1);
+    let mut inverse = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"editRegions","regions":{
+        "areas":[],"merges":[],"removeAreas":["Шапка"],"unmerge":req["regions"]["merges"]}});
+    let plan = edit(root, "metadata.spreadsheet_preview", &inverse, false, true);
+    inverse["outputSnapshot"] = plan["result"]["outputSnapshot"].clone();
+    edit(root, "metadata.spreadsheet_apply", &inverse, true, true);
+    let final_read = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"overview"}),
+        true,
+    );
+    assert_eq!(final_read["result"]["cellCount"], 3);
+    assert_eq!(final_read["result"]["areaCount"], 0);
+    assert_eq!(final_read["result"]["mergeCount"], 0);
 }

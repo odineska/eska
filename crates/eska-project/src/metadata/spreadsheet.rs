@@ -80,6 +80,7 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
         "cells",
         "styles",
         "geometry",
+        "regions",
         "outputSnapshot",
     ];
     let args = input(path, &fields[..fields.len() - usize::from(!apply)])?;
@@ -90,6 +91,22 @@ pub(super) fn edit(project: &mut ProjectSession, path: &Path, apply: bool) -> Re
         return Err(failure("invalid_request"));
     }
     let external = is_external(project);
+    if operation == "editRegions" {
+        if external
+            || ["cell", "text", "patch", "cells", "styles", "geometry"]
+                .into_iter()
+                .any(|k| args.get(k).is_some())
+        {
+            return Err(failure("invalid_request"));
+        }
+        let mut result = crate::ide::spreadsheet_regions(project, &args, apply)?;
+        result["objectId"] = args["objectId"].clone();
+        result["operation"] = args["operation"].clone();
+        return Ok(result);
+    }
+    if args.get("regions").is_some() {
+        return Err(failure("invalid_request"));
+    }
     if operation == "configureGeometry" {
         if external
             || ["cell", "text", "patch", "cells", "styles"]

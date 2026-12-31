@@ -38,6 +38,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/spreadsheetFormatApply"
                 | "metadata/spreadsheetCreateApply"
                 | "metadata/spreadsheetInsertApply"
+                | "metadata/spreadsheetRegionsApply"
                 | "metadata/spreadsheetGeometryApply"
                 | "metadata/spreadsheetStylesApply"
                 | "metadata/externalSpreadsheetCellApply"
@@ -67,6 +68,8 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
             | "metadata/spreadsheetLayout"
+            | "metadata/spreadsheetRegionsPreview"
+            | "metadata/spreadsheetRegionsApply"
             | "metadata/spreadsheetGeometryPreview"
             | "metadata/spreadsheetGeometryApply"
             | "metadata/spreadsheetStylesPreview"
@@ -404,6 +407,7 @@ fn has_writable_field(method: &str) -> bool {
 
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
+        "metadata/spreadsheetRegionsPreview" | "metadata/spreadsheetRegionsApply" => 151,
         "metadata/spreadsheetGeometryPreview" | "metadata/spreadsheetGeometryApply" => 150,
         "metadata/spreadsheetStylesPreview" | "metadata/spreadsheetStylesApply" => 149,
         "metadata/spreadsheetInsertPreview" | "metadata/spreadsheetInsertApply" => 148,
@@ -934,6 +938,7 @@ fn metadata_request(
         "metadata/spreadsheetCreatePreview"
         | "metadata/spreadsheetFormatPreview"
         | "metadata/spreadsheetInsertPreview"
+        | "metadata/spreadsheetRegionsPreview"
         | "metadata/spreadsheetGeometryPreview"
         | "metadata/spreadsheetStylesPreview" => {
             check_pair_edit_access(writable, false)?;
@@ -944,6 +949,7 @@ fn metadata_request(
         | "metadata/spreadsheetFormatApply"
         | "metadata/spreadsheetCreateApply"
         | "metadata/spreadsheetInsertApply"
+        | "metadata/spreadsheetRegionsApply"
         | "metadata/spreadsheetGeometryApply"
         | "metadata/spreadsheetStylesApply" => {
             if state.event == u64::MAX {
@@ -1029,6 +1035,9 @@ fn spreadsheet_mutation(
         "metadata/spreadsheetInsertApply" | "metadata/spreadsheetInsertPreview" => {
             spreadsheet_insert(project, args, apply)
         }
+        "metadata/spreadsheetRegionsApply" | "metadata/spreadsheetRegionsPreview" => {
+            spreadsheet_regions(project, args, apply)
+        }
         "metadata/spreadsheetGeometryApply" | "metadata/spreadsheetGeometryPreview" => {
             spreadsheet_geometry(project, args, apply)
         }
@@ -1055,6 +1064,7 @@ fn spreadsheet_projection(
     let insert_access = minor >= 148 && writable;
     let style_access = minor >= 149 && writable;
     let geometry_access = minor >= 150 && writable;
+    let regions_access = minor >= 151 && writable;
     match method {
         "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => {
             let id = params::decode(&args["objectId"])?;
@@ -1082,6 +1092,9 @@ fn spreadsheet_projection(
             let mut result = json!(layout);
             if !insert_access {
                 result["insertWritable"] = json!(false);
+            }
+            if !regions_access {
+                result["regionsWritable"] = json!(false);
             }
             if !geometry_access {
                 result["geometryWritable"] = json!(false);
@@ -2041,6 +2054,42 @@ pub fn spreadsheet_geometry(
     };
     let result = project
         .configure_spreadsheet_geometry(&id, snapshot, &geometry, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+/// Shared RPC and CLI reviewed named areas and lossless merges.
+pub fn spreadsheet_regions(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::RegionsRequest;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let regions: RegionsRequest = params::decode(&args["regions"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .edit_spreadsheet_regions(&id, snapshot, &regions, output)
         .map_err(super::authoring::object_failure)?;
     let mut value = json!(result);
     value["paths"] = json!(

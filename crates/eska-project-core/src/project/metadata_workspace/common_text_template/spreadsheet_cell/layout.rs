@@ -33,19 +33,24 @@ pub struct SpreadsheetLayout {
     insert_writable: bool,
     style_writable: bool,
     geometry_writable: bool,
+    regions_writable: bool,
     pub paths: Vec<PathBuf>,
     layout: Layout,
 }
 
+#[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // Independent supported operations.
+struct AuthoringReadiness {
+    insert: bool,
+    style: bool,
+    geometry: bool,
+    regions: bool,
+}
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Layout {
     #[serde(skip)]
-    insert_ready: bool,
-    #[serde(skip)]
-    style_ready: bool,
-    #[serde(skip)]
-    geometry_ready: bool,
+    readiness: AuthoringReadiness,
     row_count: u32,
     column_count: u32,
     default_format: Option<u32>,
@@ -527,11 +532,14 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
     }
     let mut format_text_budget = 128 * 1024;
     Ok(Layout {
-        insert_ready: format_enabled
-            && super::insert::supports_layout(root)
-            && merges.iter().all(|m| m.columns_id.is_none()),
-        style_ready: format_enabled && super::style_book::supports_layout(root),
-        geometry_ready: format_enabled && super::geometry::supports_layout(root),
+        readiness: AuthoringReadiness {
+            insert: format_enabled
+                && super::insert::supports_layout(root)
+                && merges.iter().all(|m| m.columns_id.is_none()),
+            style: format_enabled && super::style_book::supports_layout(root),
+            geometry: format_enabled && super::geometry::supports_layout(root),
+            regions: format_enabled && super::regions::supports_layout(root),
+        },
         row_count,
         column_count,
         default_format: unsigned(root, "defaultFormatIndex"),
@@ -584,9 +592,10 @@ impl ProjectSession {
             snapshot: source.state.snapshot,
             writable: source.state.writable,
             format_writable,
-            insert_writable: format_writable && layout.insert_ready,
-            style_writable: format_writable && layout.style_ready,
-            geometry_writable: format_writable && layout.geometry_ready,
+            insert_writable: format_writable && layout.readiness.insert,
+            style_writable: format_writable && layout.readiness.style,
+            geometry_writable: format_writable && layout.readiness.geometry,
+            regions_writable: format_writable && layout.readiness.regions,
             paths: source
                 .state
                 .source_paths

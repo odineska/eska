@@ -1294,3 +1294,53 @@ fn spreadsheet_geometry_rpc_negotiates_150_and_keeps_exact_scope_map() {
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_regions_rpc_negotiates_151_and_preserves_regions() {
+    for (minor, writable) in [(150, true), (151, false), (151, true)] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("regions");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, None, "2.20");
+        let blank = concat!(
+            "<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" xmlns:style=\"http://v8.1c.ru/8.1/data/ui/style\" xmlns:v8ui=\"http://v8.1c.ru/8.1/data/ui\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">",
+            "<languageSettings><currentLanguage>ru</currentLanguage><defaultLanguage>ru</defaultLanguage><languageInfo><id>ru</id></languageInfo></languageSettings>",
+            "<columns><size>8</size></columns><rowsItem><index>0</index><row><empty>true</empty></row></rowsItem>",
+            "<templateMode>true</templateMode><defaultFormatIndex>1</defaultFormatIndex><height>10</height><vgRows>10</vgRows><format><width>72</width></format></document>"
+        );
+        fs::write(&payload, blank).unwrap();
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"style-test","version":"1"},"allowPropertyEdits":writable}));
+        let allowed = minor >= 151 && writable;
+        assert_eq!(hello["capabilities"]["spreadsheetRegions"] == true, allowed);
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"common-template:Sheet"});
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        assert_eq!(layout["regionsWritable"], allowed);
+        args["snapshot"] = layout["snapshot"].clone();
+        args["regions"] = json!({"areas":[{"name":"Шапка","kind":"Rows","beginRow":0,"endRow":1,"beginColumn":-1,"endColumn":-1}],"merges":[{"row":0,"column":0,"endRow":0,"endColumn":1}],"removeAreas":[],"unmerge":[]});
+        let response = client.response("metadata/spreadsheetRegionsPreview", &args);
+        if !allowed {
+            assert!(response["error"].is_object());
+            assert_eq!(fs::read_to_string(&payload).unwrap(), blank);
+            client.finish();
+            continue;
+        }
+        let plan = &response["result"];
+        assert_eq!(plan["addedAreas"], 1);
+        assert_eq!(plan["merged"], 1);
+        assert_eq!(fs::read_to_string(&payload).unwrap(), blank);
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(client.response("metadata/spreadsheetRegionsApply", &args)["error"].is_object());
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let result = client.request("metadata/spreadsheetRegionsApply", &args);
+        assert_eq!(result["resultSnapshot"], plan["resultSnapshot"]);
+        args["generation"] = result["generation"].clone();
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        assert_eq!(layout["layout"]["areas"][0]["name"], "Шапка");
+        assert_eq!(layout["layout"]["merges"][0]["endColumn"], 1);
+        assert!(client.response("metadata/spreadsheetRegionsApply", &args)["error"].is_object());
+        client.finish();
+    }
+}
