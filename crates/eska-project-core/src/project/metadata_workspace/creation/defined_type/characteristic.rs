@@ -37,6 +37,13 @@ impl DefinedTypeProfile {
                 domain,
                 Domain::LargeReferences | Domain::BooleanReferences74
             ),
+            Self::RecorderDimension220(RecorderPeriod::Nonperiodical, true, true) => {
+                domain == Domain::LargeReferences114
+            }
+            Self::RecorderDimension220(RecorderPeriod::RecorderPosition, true, true) => {
+                matches!(domain, Domain::LargeReferences | Domain::LargeReferences114)
+            }
+            Self::DirectRecorderMonthDimension220 => domain == Domain::LargeReferences,
             Self::RecorderResource220(RecorderPeriod::RecorderPosition, true, true) => {
                 domain == Domain::LargeReferences
             }
@@ -348,5 +355,44 @@ fn independent_nonperiodical_characteristic_domains_require_exact_own_field_prof
         ] {
             assert!(!profile.characteristic_domain(domain));
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn recorder_dimension_characteristic_domains_match_native_composition() {
+    use DefinedTypeProfile as P;
+    for domain in [
+        Domain::ScalarPair,
+        Domain::LargeReferences,
+        Domain::LargeReferences114,
+        Domain::BooleanReferences74,
+        Domain::Mixed,
+    ] {
+        for root in [false, true] {
+            for own in [false, true] {
+                assert_eq!(
+                    P::RecorderDimension220(RecorderPeriod::Nonperiodical, root, own)
+                        .characteristic_domain(domain),
+                    root && own && domain == Domain::LargeReferences114
+                );
+                assert_eq!(
+                    P::RecorderDimension220(RecorderPeriod::RecorderPosition, root, own)
+                        .characteristic_domain(domain),
+                    root && own
+                        && matches!(domain, Domain::LargeReferences | Domain::LargeReferences114)
+                );
+                assert!(
+                    !P::RecorderDimension220(RecorderPeriod::Day, root, own)
+                        .characteristic_domain(domain)
+                );
+            }
+        }
+        assert_eq!(
+            P::DirectRecorderMonthDimension220.characteristic_domain(domain),
+            domain == Domain::LargeReferences
+        );
+        assert!(!P::DirectRecorderDimension220.characteristic_domain(domain));
+        assert!(!P::DirectRecorderSecondDimension220.characteristic_domain(domain));
     }
 }

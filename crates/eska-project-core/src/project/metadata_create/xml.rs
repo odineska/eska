@@ -424,6 +424,14 @@ fn native_characteristic_field_defaults_220(node: Node<'_, '_>, request: &Create
         (
             CreationKind::Dimension | CreationKind::Resource,
             (Some("Independent"), Some("Nonperiodical"), Some("false")),
+        )
+        | (
+            CreationKind::Dimension,
+            (
+                Some("RecorderSubordinate"),
+                Some("Nonperiodical" | "RecorderPosition" | "Month"),
+                Some("false"),
+            ),
         ) => true,
         (CreationKind::Resource, profile) => matches!(
             profile,
