@@ -12,7 +12,7 @@ pub(super) fn handles(name: &str) -> bool {
 }
 
 use eska_presentation::arguments::project::metadata::{
-    spreadsheet_authoring_schema, spreadsheet_read_schema,
+    spreadsheet_read_schema, spreadsheet_static_schema,
 };
 fn snapshot() -> Value {
     json!({"type":"string","pattern":"^[a-f0-9]{64}$"})
@@ -29,18 +29,21 @@ pub(super) fn describe(name: &str, descriptor: &mut Value) {
             "properties":{"schema_version":{"const":1},"result":{"type":"object",
               "required":["objectId","snapshot","writable","formatWritable","view","paths"],
               "properties":{"objectId":{"type":"string"},"snapshot":snapshot(),
-                "writable":{"type":"boolean"},"formatWritable":{"type":"boolean"},"insertWritable":{"type":"boolean"},
+                "writable":{"type":"boolean"},"formatWritable":{"type":"boolean"},"insertWritable":{"type":"boolean"},"styleWritable":{"type":"boolean"},
                 "view":{"enum":["overview","areas","parameters","cells","drawings","columns","rows","merges","formats","fonts","lines","pictures"]},"paths":{"type":"array"},
                 "items":{"type":"array"},"nextOffset":{"type":["integer","null"]},
                 "total":{"type":"integer"},"formats":{"type":"array"}}}}});
     } else {
         descriptor["inputSchema"]["properties"]["request"] =
-            spreadsheet_authoring_schema(name == APPLY, true, true);
+            spreadsheet_static_schema(name == APPLY);
         descriptor["outputSchema"] = json!({"type":"object","required":["schema_version","result"],
           "properties":{"schema_version":{"const":1},"result":{"type":"object",
             "required":["objectId","operation","snapshot","outputSnapshot","resultSnapshot","changed","paths"],
-            "allOf":[{"if":{"properties":{"operation":{"const":"insertCells"}}},"then":{"required":["cells","inserted"]},"else":{"required":["cell","before","after"]}}],
-            "properties":{"objectId":{"type":"string"},"operation":{"enum":["text","format","insertCells"]},"cells":{"type":"array"},"inserted":{"type":"integer"},
+            "allOf":[
+              {"if":{"properties":{"operation":{"const":"insertCells"}}},"then":{"required":["cells","inserted"]}},
+              {"if":{"properties":{"operation":{"const":"defineStyles"}}},"then":{"required":["fontIds","lineIds","formatIds","addedFonts","addedLines","addedFormats"]}},
+              {"if":{"properties":{"operation":{"enum":["text","format"]}}},"then":{"required":["cell","before","after"]}}],
+            "properties":{"objectId":{"type":"string"},"operation":{"enum":["text","format","insertCells","defineStyles"]},"fontIds":{"type":"object"},"lineIds":{"type":"object"},"formatIds":{"type":"object"},"cells":{"type":"array"},"inserted":{"type":"integer"},
               "cell":{"type":"object"},"snapshot":snapshot(),"outputSnapshot":snapshot(),
               "resultSnapshot":snapshot(),"changed":{"type":"boolean"},"paths":{"type":"array"}}}}});
         descriptor["workflow"] = json!({
@@ -136,6 +139,9 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
     {
         return false;
     }
+    if request["operation"] == "defineStyles" {
+        return valid_style_response(request, result);
+    }
     if request["operation"] == "insertCells" {
         return request["cells"]
             .as_array()
@@ -165,6 +171,40 @@ pub(super) fn valid_response(name: &str, response: &Value, input: &Value) -> boo
             }
         })
     }) && result["before"].is_object()
+}
+
+fn valid_style_response(request: &Value, result: &Value) -> bool {
+    let mut added = 0_u64;
+    for (input, ids, count) in [
+        ("fonts", "fontIds", "addedFonts"),
+        ("lines", "lineIds", "addedLines"),
+        ("formats", "formatIds", "addedFormats"),
+    ] {
+        let Some((requested, mapping)) = request["styles"][input]
+            .as_array()
+            .zip(result[ids].as_object())
+        else {
+            return false;
+        };
+        let Some(value) = result[count].as_u64() else {
+            return false;
+        };
+        if requested.len() != mapping.len()
+            || value > requested.len() as u64
+            || !requested.iter().all(|item| {
+                item["key"]
+                    .as_str()
+                    .is_some_and(|key| mapping.get(key).is_some_and(Value::is_u64))
+            })
+        {
+            return false;
+        }
+        added += value;
+    }
+    result["changed"] == (added > 0)
+        && result["paths"]
+            .as_array()
+            .is_some_and(|paths| paths.len() == usize::from(added > 0))
 }
 
 fn describe_creation(name: &str, descriptor: &mut Value) {

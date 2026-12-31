@@ -51,10 +51,11 @@ pub use common_text_template::{
     RoleRightsDiscoveryError, SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit,
     SpreadsheetCellPage, SpreadsheetCellState, SpreadsheetFormatEdit, SpreadsheetFormatPatch,
     SpreadsheetInsertEdit, SpreadsheetInspection, SpreadsheetInspectionQuery, SpreadsheetLayout,
-    SpreadsheetPictures, StyleColorEdit, StyleColorOverride, StyleOverrideKind, StyleOverrideRow,
-    TemplateBinary, TemplateFinalEol, TemplateLineEndings, TemplateText,
-    role_rights_request_schemas, spreadsheet_authoring_schema, spreadsheet_edit_schema,
-    spreadsheet_read_schema,
+    SpreadsheetPictures, SpreadsheetStyleBookEdit, StyleBookRequest, StyleColorEdit,
+    StyleColorOverride, StyleOverrideKind, StyleOverrideRow, TemplateBinary, TemplateFinalEol,
+    TemplateLineEndings, TemplateText, role_rights_request_schemas, spreadsheet_authoring_schema,
+    spreadsheet_edit_schema, spreadsheet_full_schema, spreadsheet_read_schema,
+    spreadsheet_static_schema,
 };
 pub use editing::{
     EditingSnapshot, PropertyEditError, PropertyFailure, PropertyTypeChoice,

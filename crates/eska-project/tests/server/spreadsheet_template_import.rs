@@ -1185,3 +1185,59 @@ fn spreadsheet_insert_rpc_negotiates_148_and_is_atomic() {
         client.finish();
     }
 }
+
+#[test]
+fn spreadsheet_styles_rpc_negotiates_149_and_keeps_exact_style_map() {
+    for (minor, writable) in [(148, true), (149, false), (149, true)] {
+        let dir = support::TestDir::new();
+        let root = dir.0.join("styles");
+        create::create(&root, &ProjectConfig::new(ProjectType::Configuration)).unwrap();
+        let (_, payload) = cell_fixture(&root, None, "2.20");
+        let blank = concat!(
+            "<document xmlns=\"http://v8.1c.ru/8.2/data/spreadsheet\" xmlns:v8=\"http://v8.1c.ru/8.1/data/core\" xmlns:style=\"http://v8.1c.ru/8.1/data/ui/style\" xmlns:v8ui=\"http://v8.1c.ru/8.1/data/ui\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">",
+            "<languageSettings><currentLanguage>ru</currentLanguage><defaultLanguage>ru</defaultLanguage><languageInfo><id>ru</id></languageInfo></languageSettings>",
+            "<columns><size>8</size></columns><rowsItem><index>0</index><row><empty>true</empty></row></rowsItem>",
+            "<templateMode>true</templateMode><defaultFormatIndex>1</defaultFormatIndex><height>10</height><vgRows>10</vgRows><format><width>72</width></format></document>"
+        );
+        fs::write(&payload, blank).unwrap();
+        let mut client = Client::new(&root, "ru");
+        let hello=client.request("initialize",&json!({"apiVersion":{"major":1,"minor":minor},"client":{"name":"style-test","version":"1"},"allowPropertyEdits":writable}));
+        let allowed = minor >= 149 && writable;
+        assert_eq!(hello["capabilities"]["spreadsheetStyles"] == true, allowed);
+        let opened=client.request("workspace/open",&json!({"start":{"value":root,"encoding":"utf-8"},"selection":{"kind":"current"},"diskCache":false}));
+        let project = &opened["projects"][0];
+        let mut args = json!({"sessionId":opened["sessionId"],"projectId":project["projectId"],"generation":project["generation"],"objectId":"common-template:Sheet"});
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        assert_eq!(layout["styleWritable"], allowed);
+        args["snapshot"] = layout["snapshot"].clone();
+        args["styles"] = json!({"fonts":[{"key":"main","spec":{"name":"Arial","height":12.3,"decorations":["bold","italic"],"kind":"Absolute","scale":100}}],
+        "lines":[{"key":"solid","spec":{"kind":"cell","width":2,"gap":false,"style":"Solid"}}],
+        "formats":[{"key":"header","spec":{"font":{"key":"main"},"bottomBorder":{"key":"solid"},"verticalAlignment":"Bottom","fillType":"Text"}}]});
+        let response = client.response("metadata/spreadsheetStylesPreview", &args);
+        if !allowed {
+            assert!(response["error"].is_object());
+            assert_eq!(fs::read_to_string(&payload).unwrap(), blank);
+            client.finish();
+            continue;
+        }
+        let plan = &response["result"];
+        assert_eq!(plan["formatIds"]["header"], 2);
+        assert_eq!(fs::read_to_string(&payload).unwrap(), blank);
+        args["outputSnapshot"] = json!(snapshot_bytes(b"wrong"));
+        assert!(client.response("metadata/spreadsheetStylesApply", &args)["error"].is_object());
+        args["outputSnapshot"] = plan["outputSnapshot"].clone();
+        let result = client.request("metadata/spreadsheetStylesApply", &args);
+        assert_eq!(result["resultSnapshot"], plan["resultSnapshot"]);
+        args["generation"] = result["generation"].clone();
+        let layout = client.request("metadata/spreadsheetLayout", &args);
+        assert!((layout["layout"]["fonts"][0]["height"].as_f64().unwrap() - 12.3).abs() < 0.001);
+        assert_eq!(layout["layout"]["lines"][0]["kind"], "cell");
+        assert_eq!(layout["layout"]["lines"][0]["style"], "Solid");
+        assert_eq!(
+            layout["layout"]["formats"][1]["verticalAlignment"],
+            "Bottom"
+        );
+        assert!(client.response("metadata/spreadsheetStylesApply", &args)["error"].is_object());
+        client.finish();
+    }
+}

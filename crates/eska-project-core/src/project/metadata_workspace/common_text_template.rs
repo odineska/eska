@@ -16,7 +16,9 @@ pub use spreadsheet_cell::{
     SpreadsheetCellAddress, SpreadsheetCellCursor, SpreadsheetCellEdit, SpreadsheetCellPage,
     SpreadsheetCellState, SpreadsheetFormatEdit, SpreadsheetFormatPatch, SpreadsheetInsertEdit,
     SpreadsheetInspection, SpreadsheetInspectionQuery, SpreadsheetLayout, SpreadsheetPictures,
-    spreadsheet_authoring_schema, spreadsheet_edit_schema, spreadsheet_read_schema,
+    SpreadsheetStyleBookEdit, StyleBookRequest, spreadsheet_authoring_schema,
+    spreadsheet_edit_schema, spreadsheet_full_schema, spreadsheet_read_schema,
+    spreadsheet_static_schema,
 };
 
 use std::{

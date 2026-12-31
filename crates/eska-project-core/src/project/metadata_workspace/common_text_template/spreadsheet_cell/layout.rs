@@ -13,7 +13,8 @@ mod inspection;
 pub use drawings::SpreadsheetPictures;
 pub use inspection::{
     InspectionRange, InspectionView, SpreadsheetInspection, SpreadsheetInspectionQuery,
-    spreadsheet_authoring_schema, spreadsheet_edit_schema, spreadsheet_read_schema,
+    spreadsheet_authoring_schema, spreadsheet_edit_schema, spreadsheet_full_schema,
+    spreadsheet_read_schema, spreadsheet_static_schema,
 };
 
 const MAX_LAYOUT_CELLS: usize = 50_000;
@@ -23,12 +24,14 @@ const MAX_LAYOUT_COLUMNS: u32 = 4_096;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)] // Independent negotiated wire capabilities.
 pub struct SpreadsheetLayout {
     snapshot: String,
     /// Overall source write permission; a cell additionally needs an editable language.
     writable: bool,
     format_writable: bool,
     insert_writable: bool,
+    style_writable: bool,
     pub paths: Vec<PathBuf>,
     layout: Layout,
 }
@@ -38,6 +41,8 @@ pub struct SpreadsheetLayout {
 struct Layout {
     #[serde(skip)]
     insert_ready: bool,
+    #[serde(skip)]
+    style_ready: bool,
     row_count: u32,
     column_count: u32,
     default_format: Option<u32>,
@@ -122,6 +127,8 @@ struct Font {
 #[serde(rename_all = "camelCase")]
 struct Line {
     width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<super::style_book::LineKind>,
     style: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     gap: Option<bool>,
@@ -442,6 +449,18 @@ fn read_rows(
     })
 }
 
+fn read_line(node: Node<'_, '_>) -> Line {
+    Line {
+        width: node
+            .attribute("width")
+            .and_then(|value| value.parse().ok())
+            .or_else(|| unsigned(node, "width")),
+        kind: super::style_book::line_kind(node),
+        style: super::style_book::line_style(node).or_else(|| plain(node, "style")),
+        gap: node.attribute("gap").and_then(|v| v.parse().ok()),
+    }
+}
+
 fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError> {
     let source = std::str::from_utf8(bytes).map_err(|_| EditError::InvalidXml)?;
     let doc = spreadsheet_xml(source)?;
@@ -508,6 +527,7 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
         insert_ready: format_enabled
             && super::insert::supports_layout(root)
             && merges.iter().all(|m| m.columns_id.is_none()),
+        style_ready: format_enabled && super::style_book::supports_layout(root),
         row_count,
         column_count,
         default_format: unsigned(root, "defaultFormatIndex"),
@@ -524,16 +544,7 @@ fn read_layout(bytes: &[u8], format_enabled: bool) -> Result<Layout, ObjectError
         fonts: children(root, SPREADSHEET, "font")
             .map(Font::from_node)
             .collect(),
-        lines: children(root, SPREADSHEET, "line")
-            .map(|node| Line {
-                width: node
-                    .attribute("width")
-                    .and_then(|value| value.parse().ok())
-                    .or_else(|| unsigned(node, "width")),
-                style: plain(node, "style"),
-                gap: node.attribute("gap").and_then(|v| v.parse().ok()),
-            })
-            .collect(),
+        lines: children(root, SPREADSHEET, "line").map(read_line).collect(),
         rows,
         merges,
         areas,
@@ -570,6 +581,7 @@ impl ProjectSession {
             writable: source.state.writable,
             format_writable,
             insert_writable: format_writable && layout.insert_ready,
+            style_writable: format_writable && layout.style_ready,
             paths: source
                 .state
                 .source_paths

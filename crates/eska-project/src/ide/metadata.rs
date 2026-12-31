@@ -38,6 +38,7 @@ pub(super) fn writes(method: &str) -> bool {
                 | "metadata/spreadsheetFormatApply"
                 | "metadata/spreadsheetCreateApply"
                 | "metadata/spreadsheetInsertApply"
+                | "metadata/spreadsheetStylesApply"
                 | "metadata/externalSpreadsheetCellApply"
                 | "metadata/applyXdtoEdit"
                 | "metadata/predefinedMoveApply"
@@ -65,6 +66,8 @@ pub(super) fn is_method(method: &str) -> bool {
             | "metadata/spreadsheetCell"
             | "metadata/spreadsheetCells"
             | "metadata/spreadsheetLayout"
+            | "metadata/spreadsheetStylesPreview"
+            | "metadata/spreadsheetStylesApply"
             | "metadata/spreadsheetInsertPreview"
             | "metadata/spreadsheetInsertApply"
             | "metadata/spreadsheetCreatePreview"
@@ -398,6 +401,7 @@ fn has_writable_field(method: &str) -> bool {
 
 fn required_minor(method: &str, args: &Value) -> u32 {
     match method {
+        "metadata/spreadsheetStylesPreview" | "metadata/spreadsheetStylesApply" => 149,
         "metadata/spreadsheetInsertPreview" | "metadata/spreadsheetInsertApply" => 148,
         "metadata/spreadsheetCreatePreview" | "metadata/spreadsheetCreateApply" => 147,
         "metadata/spreadsheetFormatPreview" | "metadata/spreadsheetFormatApply" => 146,
@@ -918,6 +922,7 @@ fn metadata_request(
             args,
             minor >= 146 && writable,
             minor >= 148 && writable,
+            minor >= 149 && writable,
         ),
         "metadata/spreadsheetCells" => spreadsheet_cells(project, args, false),
         "metadata/externalSpreadsheetCells" => spreadsheet_cells(project, args, true),
@@ -929,7 +934,8 @@ fn metadata_request(
         }
         "metadata/spreadsheetCreatePreview"
         | "metadata/spreadsheetFormatPreview"
-        | "metadata/spreadsheetInsertPreview" => {
+        | "metadata/spreadsheetInsertPreview"
+        | "metadata/spreadsheetStylesPreview" => {
             check_pair_edit_access(writable, false)?;
             spreadsheet_mutation(project, method, args, false)
         }
@@ -937,7 +943,8 @@ fn metadata_request(
         | "metadata/externalSpreadsheetCellApply"
         | "metadata/spreadsheetFormatApply"
         | "metadata/spreadsheetCreateApply"
-        | "metadata/spreadsheetInsertApply" => {
+        | "metadata/spreadsheetInsertApply"
+        | "metadata/spreadsheetStylesApply" => {
             if state.event == u64::MAX {
                 return Err(domain("generation_exhausted", json!({})));
             }
@@ -1021,6 +1028,9 @@ fn spreadsheet_mutation(
         "metadata/spreadsheetInsertApply" | "metadata/spreadsheetInsertPreview" => {
             spreadsheet_insert(project, args, apply)
         }
+        "metadata/spreadsheetStylesApply" | "metadata/spreadsheetStylesPreview" => {
+            spreadsheet_styles(project, args, apply)
+        }
         _ => spreadsheet_cell(
             project,
             args,
@@ -1037,6 +1047,7 @@ fn spreadsheet_projection(
     args: &Value,
     format_access: bool,
     insert_access: bool,
+    style_access: bool,
 ) -> Result<Value, Value> {
     match method {
         "metadata/spreadsheetPictures" | "metadata/externalSpreadsheetPictures" => {
@@ -1065,6 +1076,9 @@ fn spreadsheet_projection(
             let mut result = json!(layout);
             if !insert_access {
                 result["insertWritable"] = json!(false);
+            }
+            if !style_access {
+                result["styleWritable"] = json!(false);
             }
             result["paths"] = json!(
                 layout
@@ -1946,6 +1960,42 @@ pub fn spreadsheet_insert(
     };
     let result = project
         .insert_spreadsheet_cells(&id, snapshot, &cells, output)
+        .map_err(super::authoring::object_failure)?;
+    let mut value = json!(result);
+    value["paths"] = json!(
+        result
+            .paths
+            .iter()
+            .map(|path| dto::path(path))
+            .collect::<Vec<_>>()
+    );
+    Ok(value)
+}
+
+/// Shared RPC and CLI reviewed creation of reusable style records.
+pub fn spreadsheet_styles(
+    project: &mut ProjectSession,
+    args: &Value,
+    apply: bool,
+) -> Result<Value, Value> {
+    use eska_project_core::project::metadata_workspace::StyleBookRequest;
+    let id = params::decode(&args["objectId"])?;
+    let snapshot = args["snapshot"].as_str().ok_or_else(|| error(-32602))?;
+    let styles: StyleBookRequest = params::decode(&args["styles"])?;
+    let output = if apply {
+        Some(
+            args["outputSnapshot"]
+                .as_str()
+                .ok_or_else(|| error(-32602))?,
+        )
+    } else {
+        if args.get("outputSnapshot").is_some() {
+            return Err(error(-32602));
+        }
+        None
+    };
+    let result = project
+        .define_spreadsheet_styles(&id, snapshot, &styles, output)
         .map_err(super::authoring::object_failure)?;
     let mut value = json!(result);
     value["paths"] = json!(

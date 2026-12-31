@@ -1,9 +1,9 @@
 //! Atomic insertion of new sparse spreadsheet cells, retaining all existing XML.
+use super::structure::{Spelling, StructurePlan, apply_byte_edits, queue_insert};
 use super::{
-    CORE, EditError, FileChange, Guard, IndexedNodes, Merge, Node, ObjectError, ObjectId, PathBuf,
-    ProjectSession, SPREADSHEET, Source, SpreadsheetFormatPatch, TemplateText, children,
-    column_scope, escape, index, indexed, invalid, merge_anchor, merges, required, scalar,
-    snapshot_bytes, spreadsheet_xml, target_for_cell, unique, unsupported,
+    CORE, EditError, IndexedNodes, Merge, Node, ObjectError, ObjectId, PathBuf, ProjectSession,
+    SPREADSHEET, SpreadsheetFormatPatch, children, column_scope, escape, index, indexed, invalid,
+    merge_anchor, merges, required, scalar, spreadsheet_xml, unique, unsupported,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fmt::Write as _, ops::Range};
@@ -117,50 +117,6 @@ pub struct InsertedCellAddress {
     pub column: u32,
 }
 
-struct Spelling {
-    // Precompute the indentation levels, no allocation per cell separator.
-    lines: [String; 8],
-}
-impl Spelling {
-    fn for_root(text: &str, root: Node<'_, '_>) -> Self {
-        let first = root
-            .first_element_child()
-            .map_or(0, |node| node.range().start);
-        let before = &text[..first];
-        let ws = &before[before.trim_end_matches(char::is_whitespace).len()..];
-        let (newline, unit) = if let Some((lead, indent)) = ws.rsplit_once('\n') {
-            (
-                if lead.ends_with('\r') { "\r\n" } else { "\n" },
-                if indent.len() <= 32 { indent } else { "\t" },
-            )
-        } else {
-            ("", "")
-        };
-        Self {
-            lines: std::array::from_fn(|depth| format!("{newline}{}", unit.repeat(depth))),
-        }
-    }
-    fn line(&self, depth: usize) -> &str {
-        &self.lines[depth]
-    }
-}
-fn queue_insert(
-    edits: &mut BTreeMap<usize, String>,
-    at: usize,
-    fragment: &str,
-    separator: &str,
-    before: bool,
-) {
-    let value = edits.entry(at).or_default();
-    if before {
-        value.push_str(fragment);
-        value.push_str(separator);
-    } else {
-        value.push_str(separator);
-        value.push_str(fragment);
-    }
-}
-
 #[derive(Debug, Eq, PartialEq, Ord, PartialOrd)]
 struct FormatKey {
     fill: Option<&'static str>,
@@ -257,6 +213,14 @@ impl<'a, 'input> FormatBuilder<'a, 'input> {
         if let Some(id) = requested {
             if patch.is_some() {
                 return Err(invalid("format", "ambiguous_spreadsheet_format"));
+            }
+            // Designer emits an explicit f=0 for blank cells overriding inherited formatting.
+            if id == 0 {
+                return if mode.is_none() {
+                    Ok(0)
+                } else {
+                    Err(invalid("format", "incompatible_spreadsheet_fill_type"))
+                };
             }
             let i = id.checked_sub(1).ok_or_else(unsupported)?;
             let fmt = *self.formats.get(i as usize).ok_or_else(unsupported)?;
@@ -613,11 +577,14 @@ impl<'a, 'input> InsertionPlanner<'a, 'input> {
             .extend(self.inserts.into_iter().map(|(at, body)| (at..at, body)));
         self.formats
             .append_formats(&mut self.edits, &self.spelling)?;
-        apply_insert_edits(bytes, self.edits)
+        apply_byte_edits(bytes, self.edits, MAX_BATCH_BYTES)
     }
 }
 
-fn verify_format_references(root: Node<'_, '_>, formats: usize) -> Result<(), ObjectError> {
+pub(super) fn verify_format_references(
+    root: Node<'_, '_>,
+    formats: usize,
+) -> Result<(), ObjectError> {
     for node in root.descendants().filter(Node::is_element).filter(|n| {
         n.tag_name().namespace() == Some(SPREADSHEET)
             && matches!(
@@ -634,40 +601,6 @@ fn verify_format_references(root: Node<'_, '_>, formats: usize) -> Result<(), Ob
         }
     }
     Ok(())
-}
-
-fn apply_insert_edits(
-    bytes: &[u8],
-    mut edits: Vec<(Range<usize>, String)>,
-) -> Result<Vec<u8>, ObjectError> {
-    edits.sort_unstable_by_key(|(range, _)| range.start);
-    let added = edits.iter().map(|(_, body)| body.len()).sum::<usize>();
-    if added > MAX_BATCH_BYTES {
-        return Err(invalid("cells", "too_large"));
-    }
-    let mut cursor = 0;
-    let mut removed = 0;
-    for (range, _) in &edits {
-        if range.start < cursor || range.end > bytes.len() {
-            return Err(unsupported());
-        }
-        removed += range.len();
-        cursor = range.end;
-    }
-    let count = bytes.len() - removed + added;
-    if count > super::super::MAX_COMMON_SPREADSHEET_BYTES {
-        return Err(invalid("cells", "too_large"));
-    }
-    let mut next = Vec::with_capacity(count);
-    cursor = 0;
-    for (range, value) in edits {
-        next.extend_from_slice(&bytes[cursor..range.start]);
-        next.extend_from_slice(value.as_bytes());
-        cursor = range.end;
-    }
-    next.extend_from_slice(&bytes[cursor..]);
-    spreadsheet_xml(std::str::from_utf8(&next).map_err(|_| EditError::InvalidXml)?)?;
-    Ok(next)
 }
 
 fn prepare_insert(bytes: &[u8], request: &[NewSpreadsheetCell]) -> Result<Vec<u8>, ObjectError> {
@@ -701,63 +634,33 @@ impl ProjectSession {
         cells: &[NewSpreadsheetCell],
         output: Option<&str>,
     ) -> Result<SpreadsheetInsertEdit, ObjectError> {
-        let target = target_for_cell(id);
-        let guard = output
-            .map(|_| Guard::acquire(self.project().root()))
-            .transpose()?;
-        if let Some(guard) = &guard {
-            guard.check_clear(self.project().source())?;
-        }
-        let source = self.template_source(id, target, TemplateText::spreadsheet_bytes)?;
-        if source.state.snapshot != snapshot {
-            return Err(EditError::Conflict.into());
-        }
-        if !source.state.writable {
-            return Err(EditError::ReadOnly.into());
-        }
-        if !super::format_edit::supported_source(&source, target) {
-            return Err(unsupported());
-        }
-        let Source {
-            state,
-            inputs,
-            bytes,
-            ..
-        } = source;
-        let reviewed = snapshot_bytes(
-            &serde_json::to_vec(&("spreadsheet-insert-cells", id, snapshot, cells))
-                .map_err(|_| EditError::InvalidValue)?,
-        );
-        if output.is_some_and(|o| o != reviewed) {
-            return Err(EditError::Conflict.into());
-        }
-        let next = prepare_insert(&bytes, cells)?;
-        let result_snapshot = inputs.snapshot_replacing(&(target.key(), id), &state.path, &next)?;
-        if let Some(guard) = guard {
-            self.publish_template_body(
-                &guard,
-                &inputs,
-                FileChange {
-                    path: state.path.clone(),
-                    before: Some(bytes),
-                    after: Some(next),
-                },
-            )?;
-        }
-        Ok(SpreadsheetInsertEdit {
-            snapshot: state.snapshot,
-            output_snapshot: reviewed,
-            result_snapshot,
-            changed: true,
-            inserted: cells.len(),
-            cells: cells
-                .iter()
-                .map(|c| InsertedCellAddress {
-                    row: c.row,
-                    column: c.column,
+        let result = self.edit_spreadsheet_structure(
+            id,
+            "spreadsheet-insert-cells",
+            snapshot,
+            cells,
+            output,
+            |bytes| {
+                Ok(StructurePlan {
+                    next: Some(prepare_insert(bytes, cells)?),
+                    receipt: cells
+                        .iter()
+                        .map(|cell| InsertedCellAddress {
+                            row: cell.row,
+                            column: cell.column,
+                        })
+                        .collect::<Vec<_>>(),
                 })
-                .collect(),
-            paths: vec![state.path],
+            },
+        )?;
+        Ok(SpreadsheetInsertEdit {
+            snapshot: result.snapshot,
+            output_snapshot: result.output_snapshot,
+            result_snapshot: result.result_snapshot,
+            changed: result.changed,
+            inserted: result.receipt.len(),
+            cells: result.receipt,
+            paths: result.paths,
         })
     }
 }
@@ -908,6 +811,24 @@ mod tests {
         assert_eq!(s.matches("<fillType>Text</fillType>").count(), 1);
         assert_eq!(s.matches("faceName=\"Arial\"").count(), 1);
         assert!(s.contains("<format><width>72</width></format>"));
+    }
+
+    #[test]
+    fn sparse_insert_preserves_explicit_unformatted_blank_cell() {
+        let cell = NewSpreadsheetCell {
+            row: 1,
+            column: 1,
+            format_index: Some(0),
+            patch: None,
+            content: NewCellContent::StyleOnly,
+        };
+        let result = prepare_insert(BLANK.as_bytes(), std::slice::from_ref(&cell)).unwrap();
+        assert_eq!(coords(&result), vec![(1, 1, Some(0), String::new())]);
+        let bad = NewSpreadsheetCell {
+            content: NewCellContent::Text { text: "bad".into() },
+            ..cell
+        };
+        assert!(prepare_insert(BLANK.as_bytes(), &[bad]).is_err());
     }
 
     #[test]

@@ -214,7 +214,10 @@ impl Server {
         }
     }
 
-    fn authoring_capabilities(&self, capabilities: &mut Value) {
+    fn spreadsheet_capabilities(&self, capabilities: &mut Value) {
+        if self.client_minor >= 149 && self.property_editing {
+            capabilities["spreadsheetStyles"] = json!(true);
+        }
         if self.client_minor >= 148 && self.property_editing {
             capabilities["spreadsheetInsert"] = json!(true);
         }
@@ -230,6 +233,10 @@ impl Server {
         if self.client_minor >= 144 {
             capabilities["spreadsheetLayout"] = json!(true);
         }
+    }
+
+    fn authoring_capabilities(&self, capabilities: &mut Value) {
+        self.spreadsheet_capabilities(capabilities);
         if self.client_minor >= 130 {
             capabilities["formChoiceLinkAdd"] = json!(self.property_editing);
         }

@@ -49,7 +49,7 @@ fn insert_branch(apply: bool) -> Value {
        {"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"const":"styleOnly"}}}
     ]});
     let mut cell = address(false);
-    cell["properties"]["formatIndex"] = json!({"type":"integer","minimum":1,"maximum":50_000});
+    cell["properties"]["formatIndex"] = json!({"type":"integer","minimum":0,"maximum":50_000,"description":"0 represents an explicitly unformatted blank cell (styleOnly only)."});
     cell["properties"]["patch"] = format_patch_schema();
     cell["properties"]["content"] = content;
     cell["required"]
@@ -116,4 +116,117 @@ pub fn spreadsheet_authoring_schema(
         branches.push(insert_branch(apply));
     }
     json!({"oneOf":branches})
+}
+
+fn style_key() -> Value {
+    json!({"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"})
+}
+fn style_ref() -> Value {
+    json!({"oneOf":[
+        {"type":"object","additionalProperties":false,"required":["existing"],"properties":{"existing":{"type":"integer","minimum":0,"maximum":20_000}}},
+        {"type":"object","additionalProperties":false,"required":["key"],"properties":{"key":style_key()}}
+    ]})
+}
+fn named_styles(spec: &Value, max: usize) -> Value {
+    json!({"type":"array","maxItems":max,"items":{"type":"object","additionalProperties":false,"required":["key","spec"],"properties":{"key":style_key(),"spec":spec}}})
+}
+fn style_book_schema() -> Value {
+    let font = json!({"type":"object","additionalProperties":false,"required":["name","height","decorations","kind","scale"],"properties":{
+        "name":{"type":"string","minLength":1,"maxLength":128},"height":{"type":"number","minimum":1,"maximum":200},
+        "decorations":{"type":"array","uniqueItems":true,"items":{"enum":["bold","italic","underline","strikeout"]}},"kind":{"const":"Absolute"},"scale":{"const":100}}});
+    let line = json!({"type":"object","additionalProperties":false,"required":["kind","width","gap","style"],"properties":{
+        "kind":{"enum":["cell","drawing"]},"width":{"type":"integer","minimum":0,"maximum":20},"gap":{"const":false},"style":{"enum":["None","Solid","Dotted"]}}});
+    let rgb = json!({"type":"string","pattern":"^#[0-9a-fA-F]{6}$"});
+    let mut format = json!({"type":"object","additionalProperties":false,"properties":{
+        "width":{"type":"integer","minimum":0,"maximum":100_000},"height":{"type":"integer","minimum":0,"maximum":100_000},
+        "backColor":{"anyOf":[rgb,{"const":"style:FieldBackColor"}]},"textColor":rgb,"borderColor":rgb,
+        "horizontalAlignment":{"enum":["Left","Center","Right"]},"verticalAlignment":{"enum":["Top","Center","Bottom"]},
+        "textPlacement":{"enum":["Wrap","Cut"]},"fillType":{"enum":["Text","Parameter","Template"]},
+        "numberFormat":{"type":"object","additionalProperties":false,"properties":{"ru":{"type":"string","maxLength":4096}}},
+        "pattern":{"const":"WithoutPattern"},"indent":{"type":"integer","minimum":0,"maximum":1000}}});
+    for field in [
+        "font",
+        "border",
+        "leftBorder",
+        "rightBorder",
+        "topBorder",
+        "bottomBorder",
+        "drawingBorder",
+    ] {
+        format["properties"][field] = json!({"$ref":"#/$defs/styleRef"});
+    }
+    for field in [
+        "hyperLink",
+        "hidden",
+        "drawingHaveLeftBorder",
+        "drawingHaveTopBorder",
+        "drawingHaveRightBorder",
+        "drawingHaveBottomBorder",
+    ] {
+        format["properties"][field] = json!({"type":"boolean"});
+    }
+    json!({"type":"object","additionalProperties":false,"required":["fonts","lines","formats"],"properties":{
+        "fonts":named_styles(&font,64),"lines":named_styles(&line,64),"formats":named_styles(&format,128)
+    }})
+}
+fn define_styles_branch(apply: bool) -> Value {
+    let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},"snapshot":snapshot(),
+        "operation":{"const":"defineStyles"},"styles":style_book_schema()});
+    let mut required = vec![
+        "schemaVersion",
+        "objectId",
+        "snapshot",
+        "operation",
+        "styles",
+    ];
+    if apply {
+        properties["outputSnapshot"] = snapshot();
+        required.push("outputSnapshot");
+    }
+    json!({"type":"object","additionalProperties":false,"required":required,"properties":properties})
+}
+
+/// Exact per-source request schemas include fully typed style records.
+#[must_use]
+#[allow(clippy::fn_params_excessive_bools)] // Independent wire capability flags.
+pub fn spreadsheet_full_schema(
+    apply: bool,
+    format_writable: bool,
+    insert_writable: bool,
+    style_writable: bool,
+) -> Value {
+    let mut branches = edit_branches(apply, format_writable);
+    if insert_writable {
+        branches.push(insert_branch(apply));
+    }
+    if style_writable {
+        branches.push(define_styles_branch(apply));
+    }
+    let mut schema = json!({"oneOf":branches});
+    if style_writable {
+        schema["$defs"] = json!({"styleRef":style_ref()});
+    }
+    schema
+}
+
+/// The static tools catalogue is deliberately compact. The exact live request
+/// schema, including nested styles and capabilities, is in the overview.
+#[must_use]
+pub fn spreadsheet_static_schema(apply: bool) -> Value {
+    let mut properties = json!({"schemaVersion":{"const":1},"objectId":{"type":"string","minLength":1},
+        "snapshot":snapshot(),"operation":{"enum":["text","format","insertCells","defineStyles"]},
+        "cell":{"type":"object"},"text":{"type":"string","maxLength":16384},"patch":format_patch_schema(),
+        "cells":{"type":"array","minItems":1,"maxItems":512},"styles":{"type":"object","required":["fonts","lines","formats"]}});
+    let mut required = vec!["schemaVersion", "objectId", "snapshot", "operation"];
+    if apply {
+        properties["outputSnapshot"] = snapshot();
+        required.push("outputSnapshot");
+    }
+    json!({"type":"object","additionalProperties":false,"required":required,"properties":properties,
+    "allOf":[
+        {"if":{"properties":{"operation":{"const":"text"}}},"then":{"required":["cell","text"]}},
+        {"if":{"properties":{"operation":{"const":"format"}}},"then":{"required":["cell","patch"]}},
+        {"if":{"properties":{"operation":{"const":"insertCells"}}},"then":{"required":["cells"]}},
+        {"if":{"properties":{"operation":{"const":"defineStyles"}}},"then":{"required":["styles"]}}
+    ]})
 }

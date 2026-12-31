@@ -206,13 +206,18 @@ fn spreadsheet_tools_advertise_exact_workflow_and_backend_schema() {
         let dynamic = overview["result"]["requestSchemas"][name]["oneOf"]
             .as_array()
             .unwrap();
-        let offered = descriptor["inputSchema"]["properties"]["request"]["oneOf"]
+        let offered = descriptor["inputSchema"]["properties"]["request"]["properties"]["operation"]
+            ["enum"]
             .as_array()
             .unwrap();
-        assert_eq!(dynamic.as_slice(), &offered[..2]);
-        assert_eq!(
-            offered[2]["properties"]["operation"]["const"],
-            "insertCells"
+        assert_eq!(dynamic.len(), 2);
+        assert!(
+            dynamic
+                .iter()
+                .all(|branch| offered.contains(&branch["properties"]["operation"]["const"]))
+        );
+        assert!(
+            offered.contains(&json!("insertCells")) && offered.contains(&json!("defineStyles"))
         );
     }
 }
@@ -298,7 +303,7 @@ fn spreadsheet_insert_tools_build_typed_sparse_cells_from_blank() {
             .as_array()
             .unwrap()
             .len(),
-        3
+        4
     );
     let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"insertCells","cells":[
         {"row":0,"column":0,"content":{"kind":"text","text":"Заголовок"}},
@@ -340,4 +345,84 @@ fn spreadsheet_insert_tools_build_typed_sparse_cells_from_blank() {
     req["snapshot"] = result["result"]["resultSnapshot"].clone();
     req.as_object_mut().unwrap().remove("outputSnapshot");
     edit(root, "metadata.spreadsheet_preview", &req, false, false);
+}
+
+#[test]
+fn spreadsheet_define_styles_tools_map_font_line_and_format_indices() {
+    let (dir, _) = fixture();
+    let root = &dir.0;
+    let mut create =
+        json!({"schemaVersion":1,"spec":{"name":"StylesAI","rows":10,"columns":8,"language":"ru"}});
+    let plan = edit(
+        root,
+        "metadata.spreadsheet_create_preview",
+        &create,
+        false,
+        true,
+    );
+    create["prepared"] = plan["result"]["prepared"].clone();
+    edit(
+        root,
+        "metadata.spreadsheet_create_apply",
+        &create,
+        true,
+        true,
+    );
+    let id = "common-template:StylesAI";
+    let before = property_sample::files(&root.join("src"));
+    let overview = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"overview"}),
+        true,
+    );
+    assert_eq!(overview["result"]["styleWritable"], true);
+    let mut req = json!({"schemaVersion":1,"objectId":id,"snapshot":overview["result"]["snapshot"],"operation":"defineStyles","styles":{
+        "fonts":[{"key":"heading","spec":{"name":"Arial","height":14.3,"decorations":["bold"],"kind":"Absolute","scale":100}}],
+        "lines":[{"key":"solid","spec":{"kind":"cell","width":1,"gap":false,"style":"Solid"}},{"key":"dots","spec":{"kind":"drawing","width":1,"gap":false,"style":"Dotted"}}],
+        "formats":[{"key":"header","spec":{"font":{"key":"heading"},"bottomBorder":{"key":"solid"},"horizontalAlignment":"Center","fillType":"Text"}},
+                   {"key":"drawing","spec":{"drawingBorder":{"key":"dots"},"hyperLink":false}}]
+    }});
+    let plan = edit(root, "metadata.spreadsheet_preview", &req, false, true);
+    assert_eq!(plan["result"]["fontIds"]["heading"], 0);
+    assert_eq!(plan["result"]["addedLines"], 2);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    req["outputSnapshot"] = plan["result"]["outputSnapshot"].clone();
+    edit(root, "metadata.spreadsheet_apply", &req, false, false);
+    let mut wrong = req.clone();
+    wrong["styles"]["fonts"][0]["spec"]["height"] = json!(12.3);
+    edit(root, "metadata.spreadsheet_apply", &wrong, true, false);
+    assert_eq!(property_sample::files(&root.join("src")), before);
+    let result = edit(root, "metadata.spreadsheet_apply", &req, true, true);
+    assert_eq!(
+        result["result"]["resultSnapshot"],
+        plan["result"]["resultSnapshot"]
+    );
+    let lines = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"lines","snapshot":result["result"]["resultSnapshot"]}),
+        true,
+    );
+    assert_eq!(lines["result"]["items"][0]["line"]["kind"], "cell");
+    assert_eq!(lines["result"]["items"][1]["line"]["kind"], "drawing");
+    req["snapshot"] = result["result"]["resultSnapshot"].clone();
+    req.as_object_mut().unwrap().remove("outputSnapshot");
+    let reused = edit(root, "metadata.spreadsheet_preview", &req, false, true);
+    assert_eq!(reused["result"]["changed"], false);
+    assert_eq!(reused["result"]["formatIds"], result["result"]["formatIds"]);
+    // Reuse the explicitly mapped native format in a new cell, no raw XML.
+    let mut insert = json!({"schemaVersion":1,"objectId":id,"operation":"insertCells","snapshot":result["result"]["resultSnapshot"],"cells":[
+        {"row":0,"column":0,"content":{"kind":"text","text":"Заголовок"},"formatIndex":result["result"]["formatIds"]["header"]}
+    ]});
+    let reviewed = edit(root, "metadata.spreadsheet_preview", &insert, false, true);
+    insert["outputSnapshot"] = reviewed["result"]["outputSnapshot"].clone();
+    edit(root, "metadata.spreadsheet_apply", &insert, true, true);
+    let cells = read(
+        root,
+        json!({"schemaVersion":1,"objectId":id,"view":"cells"}),
+        true,
+    );
+    assert_eq!(
+        cells["result"]["items"][0]["cell"]["format"],
+        result["result"]["formatIds"]["header"]
+    );
 }
