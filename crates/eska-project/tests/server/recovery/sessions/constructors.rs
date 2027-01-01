@@ -887,3 +887,87 @@ fn source_comment_rpc_filters_unsafe_bsl_destinations() {
         "SELECT Т.Ар\n".len()
     );
 }
+
+#[test]
+fn parameter_navigation_is_negotiated_read_only_and_revision_bound() {
+    let (_directory, root, private) = source_fixture();
+    let text = "SELECT &Дата AS A, &дата AS B, \"😀 &ignored\" AS C; SELECT &Other AS D";
+    for minor in [160, 161] {
+        let mut client = Client::new(&root, "ru-RU");
+        let binding = source_connect_version(
+            &mut client,
+            &root,
+            &private.join(minor.to_string()),
+            "ru-RU",
+            minor,
+        );
+        let state = open_source(&mut client, &binding, XML, false);
+        let state = source_draft(&mut client, &binding, &state, text);
+        let opened = client.request(
+            "query/constructorOpen",
+            &source_args(
+                &binding,
+                json!({"querySessionId":state["querySessionId"],"revision":state["revision"]}),
+            ),
+        );
+        let args = constructor_args(
+            &binding,
+            &opened,
+            json!({"view":{"kind":"parameters","offset":0,"limit":128}}),
+        );
+        if minor == 160 {
+            assert!(
+                client
+                    .response("query/constructorText", &args)
+                    .get("error")
+                    .is_some()
+            );
+        } else {
+            let page = client.request("query/constructorText", &args);
+            assert_eq!(
+                page["parameters"]["names"],
+                json!([{"name":"Other","count":1},{"name":"Дата","count":2}])
+            );
+            let hits = client.request(
+                "query/constructorText",
+                &constructor_args(
+                    &binding,
+                    &opened,
+                    json!({"view":{"kind":"parameters","offset":0,"limit":128,"name":"ДАТА"}}),
+                ),
+            );
+            assert_eq!(hits["parameters"]["total"], 2);
+            let occurrences = hits["parameters"]["occurrences"].as_array().unwrap();
+            assert_eq!(occurrences.len(), 2);
+            for hit in occurrences {
+                let located = client.request(
+                    "query/constructorLocate",
+                    &constructor_args(
+                        &binding,
+                        &opened,
+                        json!({"target":{"kind":"range","range":hit["range"]}}),
+                    ),
+                );
+                assert_eq!(located["location"]["range"], hit["range"]);
+                assert_eq!(located["location"]["utf16"], hit["utf16"]);
+            }
+            let mut outdated_request = args;
+            outdated_request["constructorRevision"] = json!("0");
+            assert!(
+                client
+                    .response("query/constructorText", &outdated_request)
+                    .get("error")
+                    .is_some()
+            );
+        }
+        assert_eq!(source_parts(&mut client, &binding, &opened)[3], text);
+        assert_eq!(
+            fs::read_to_string(root.join("src").join(SOURCE)).unwrap(),
+            XML
+        );
+        client.request(
+            "query/constructorCancel",
+            &constructor_args(&binding, &opened, json!({})),
+        );
+    }
+}

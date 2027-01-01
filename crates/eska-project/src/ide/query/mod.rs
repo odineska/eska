@@ -110,6 +110,9 @@ pub(super) fn constructor_api_minor(method: &str, args: &Value) -> u32 {
     if !constructors::is_method(method) {
         return 0;
     }
+    if method == "query/constructorText" && args["view"]["kind"] == "parameters" {
+        return 161;
+    }
     if matches!(
         method,
         "query/constructorPreview" | "query/constructorLocate" | "query/constructorText"

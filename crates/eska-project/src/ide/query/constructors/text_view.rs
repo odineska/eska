@@ -9,6 +9,11 @@ use eska_project_core::project::query::constructor::{Selection, TextTarget};
 #[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
 enum TextView {
     Diff,
+    Parameters {
+        offset: usize,
+        limit: usize,
+        name: Option<String>,
+    },
     Comments {
         offset: usize,
         limit: usize,
@@ -86,6 +91,17 @@ impl State {
                 );
             }
             _ => match input.view.ok_or_else(|| error(-32602))? {
+                TextView::Parameters {
+                    offset,
+                    limit,
+                    name,
+                } => {
+                    output["parameters"] = json!(
+                        value
+                            .parameter_page(offset, limit, name.as_deref())
+                            .map_err(text_error)?
+                    );
+                }
                 TextView::Diff => {
                     output["diff"] = json!(value.text_diff().map_err(text_error)?);
                 }

@@ -153,3 +153,32 @@ fn reverse_text_navigation_enters_the_innermost_scope() {
     assert_eq!(location.statement, 1);
     assert_eq!(location.selection.unwrap().statement, 1);
 }
+
+#[test]
+fn parameter_pages_keep_case_groups_and_exact_utf16_occurrences() {
+    let original = "SELECT &Дата AS A, &дата AS B, \"😀 &ignored\" AS C, &Other AS D // &comment\n; SELECT &Дата AS E";
+    let value = constructor(original);
+    let first = value.parameter_page(0, 1, None).unwrap();
+    assert_eq!(first.total, 2);
+    assert_eq!(first.names[0].name, "Other");
+    assert_eq!(first.next_offset, Some(1));
+    let second = value.parameter_page(1, 1, None).unwrap();
+    assert_eq!(second.names[0].name, "Дата");
+    assert_eq!(second.names[0].count, 3);
+    assert_eq!(second.next_offset, None);
+    let hits = value.parameter_page(1, 2, Some("ДАТА")).unwrap();
+    assert_eq!(hits.total, 3);
+    assert_eq!(hits.occurrences.len(), 2);
+    assert_eq!(hits.occurrences[1].statement, Some(1));
+    for hit in hits.occurrences {
+        assert_eq!(original[hit.range.clone()].to_lowercase(), "&дата");
+        let units: Vec<_> = original.encode_utf16().collect();
+        assert_eq!(
+            String::from_utf16(&units[hit.utf16]).unwrap(),
+            original[hit.range]
+        );
+    }
+    assert!(value.parameter_page(4, 1, Some("Дата")).is_err());
+    assert!(value.parameter_page(0, 129, None).is_err());
+    assert_eq!(value.text(), original);
+}

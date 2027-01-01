@@ -43,6 +43,23 @@ pub struct CommentPage {
     pub next_offset: Option<usize>,
 }
 
+/// A parameter name is displayed using its first spelling, with all case-insensitive occurrences counted.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ParameterName {
+    pub name: String,
+    pub count: usize,
+}
+
+/// Pages contain names or occurrences for one explicitly selected name, never inferred bindings or types.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParameterPage {
+    pub names: Vec<ParameterName>,
+    pub occurrences: Vec<TextComment>,
+    pub total: usize,
+    pub next_offset: Option<usize>,
+}
+
 /// A minimal changed range is relative to the immutable opening and current working snapshots.
 #[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -155,6 +172,106 @@ impl Constructor {
             total: comments.len(),
             next_offset: (next < comments.len()).then_some(next),
         })
+    }
+
+    /// Inspect lexical query parameter names or exact occurrences on demand. Quoted strings,
+    /// comments and an ampersand separated from its identifier are not parameter references.
+    ///
+    /// # Errors
+    /// Rejects invalid paging or bounded lexer exhaustion; no query or owner changes are made.
+    pub fn parameter_page(
+        &self,
+        offset: usize,
+        limit: usize,
+        name: Option<&str>,
+    ) -> Result<ParameterPage, Error> {
+        if limit == 0
+            || limit > 128
+            || name.is_some_and(|value| value.is_empty() || value.len() > 1024)
+        {
+            return Err(Error::InvalidSelection);
+        }
+        let input = self.text();
+        let tokens = lex::tokens(input)?;
+        let references = tokens.windows(2).filter_map(|pair| {
+            let [amp, word] = pair else {
+                return None;
+            };
+            (amp.kind == Kind::Symbol('&')
+                && word.kind == Kind::Word
+                && amp.range.end == word.range.start)
+                .then(|| (&input[word.range.clone()], amp.range.start..word.range.end))
+        });
+        if let Some(name) = name {
+            let key = name.to_lowercase();
+            let mut total = 0;
+            let mut occurrences = Vec::with_capacity(limit);
+            let mut cursor = 0;
+            let mut units = 0;
+            for (name, range) in references {
+                if name.len() > 1024 {
+                    return Err(Error::TooLarge);
+                }
+                if name.to_lowercase() != key {
+                    continue;
+                }
+                if total >= offset && occurrences.len() < limit {
+                    units += input[cursor..range.start].encode_utf16().count();
+                    let start = units;
+                    units += input[range.clone()].encode_utf16().count();
+                    cursor = range.end;
+                    let owner = self.owner_at(range.start);
+                    occurrences.push(TextComment {
+                        range,
+                        utf16: start..units,
+                        statement: owner.map(|(statement, _)| statement),
+                        selection: owner.and_then(|(_, selection)| selection),
+                    });
+                }
+                total += 1;
+            }
+            if offset > total {
+                return Err(Error::InvalidSelection);
+            }
+            let next = offset + occurrences.len();
+            Ok(ParameterPage {
+                names: Vec::new(),
+                occurrences,
+                total,
+                next_offset: (next < total).then_some(next),
+            })
+        } else {
+            let mut counts = BTreeMap::new();
+            for (name, _) in references {
+                if name.len() > 1024 {
+                    return Err(Error::TooLarge);
+                }
+                counts
+                    .entry(name.to_lowercase())
+                    .and_modify(|(_, count)| *count += 1)
+                    .or_insert((name, 1));
+            }
+            let total = counts.len();
+            if offset > total {
+                return Err(Error::InvalidSelection);
+            }
+            let names: Vec<_> = counts
+                .into_values()
+                .skip(offset)
+                .take(limit)
+                .map(|(name, count)| ParameterName {
+                    name: name.to_owned(),
+                    count,
+                })
+                .collect();
+            let next = offset + names.len();
+            Ok(ParameterPage {
+                names,
+                occurrences: Vec::new(),
+                total,
+                next_offset: (next < total).then_some(next),
+            })
+        }
     }
 
     /// Diff ranges come from the same minimal-plan implementation used for final native application.

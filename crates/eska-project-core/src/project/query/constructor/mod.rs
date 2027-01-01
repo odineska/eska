@@ -26,7 +26,10 @@ pub use modifiers::{ModifierView, Modifiers};
 pub use packages::{PackageIssue, PackageIssueKind, PackageOperation, TemporaryTable};
 pub use predicates::{JoinContext, Predicate};
 pub use scopes::{QueryScope, Union};
-pub use text::{CommentPage, TextChange, TextComment, TextDiff, TextLocation, TextTarget};
+pub use text::{
+    CommentPage, ParameterName, ParameterPage, TextChange, TextComment, TextDiff, TextLocation,
+    TextTarget,
+};
 pub use totals::{Hierarchy, PeriodRange, PeriodUnit, TotalSection};
 pub use union_matrix::{UnionColumn, UnionMatrix};
 pub use visual::{Aggregate, Comparison, Expression, SourceBinding};
