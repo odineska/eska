@@ -115,6 +115,9 @@ pub(super) fn capability(minor: u32) -> Value {
         result["maxTextBytes"] = json!(8_388_608);
         result["textValidation"] = json!("structural");
     }
+    if minor >= 160 {
+        result["fieldSynonyms"] = json!(true);
+    }
     result
 }
 

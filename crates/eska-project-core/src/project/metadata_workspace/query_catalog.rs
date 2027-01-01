@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ProjectSession, QueryDocumentError, QuerySessionError, WorkspaceError};
 use crate::project::{
-    metadata_model::{MetadataKind, standard_name},
+    metadata_model::{LocalizedText, MetadataKind, standard_name},
     metadata_parser::{self, PropertiesMode},
     query::QueryError,
 };
@@ -29,6 +29,8 @@ pub struct QueryCatalogRequest {
     pub qualifier: Option<String>,
     #[serde(default)]
     pub virtual_tables: bool,
+    #[serde(default)]
+    pub field_synonyms: bool,
     pub source: Option<crate::project::query::constructor::Selection>,
     pub scope: Option<usize>,
     pub at_statement: Option<usize>,
@@ -52,6 +54,8 @@ pub struct QueryTableChoice {
 pub struct QueryFieldChoice {
     pub russian: String,
     pub english: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub synonyms: Vec<LocalizedText>,
 }
 
 /// A missing table is distinct from a successfully resolved table without selectable fields.
@@ -270,7 +274,7 @@ fn collect_fields(
                     &document,
                     &parsed,
                     owner,
-                    requested,
+                    request,
                     &mut choices.fields,
                 );
             }
@@ -318,6 +322,7 @@ fn collect_fields(
         &parsed,
         selected,
         table.category,
+        request.field_synonyms,
         &mut choices.fields,
     )?;
     Ok(())

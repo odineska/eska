@@ -87,6 +87,24 @@ pub(super) fn constructor_capability(minor: u32) -> Value {
     constructors::capability(minor)
 }
 
+/// Optional catalog projections are negotiated independently from older source and scope selectors.
+fn constructor_catalog_api_minor(args: &Value) -> u32 {
+    if !args["query"]["fieldSynonyms"].is_null() {
+        return 160;
+    }
+    if !args["query"]["atStatement"].is_null() {
+        return 26;
+    }
+    if args["query"]["virtualTables"] == true
+        || !args["query"]["source"].is_null()
+        || !args["query"]["scope"].is_null()
+    {
+        23
+    } else {
+        22
+    }
+}
+
 /// Each constructor extension has one explicit minimum, before any session lookup or mutation.
 pub(super) fn constructor_api_minor(method: &str, args: &Value) -> u32 {
     if !constructors::is_method(method) {
@@ -99,17 +117,7 @@ pub(super) fn constructor_api_minor(method: &str, args: &Value) -> u32 {
         return 32;
     }
     if method == "query/constructorCatalog" {
-        if !args["query"]["atStatement"].is_null() {
-            return 26;
-        }
-        return if args["query"]["virtualTables"] == true
-            || !args["query"]["source"].is_null()
-            || !args["query"]["scope"].is_null()
-        {
-            23
-        } else {
-            22
-        };
+        return constructor_catalog_api_minor(args);
     }
     if method == "query/constructorAction" {
         if matches!(

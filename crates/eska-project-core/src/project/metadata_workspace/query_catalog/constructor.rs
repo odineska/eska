@@ -215,6 +215,7 @@ impl ProjectSession {
                 QueryFieldChoice {
                     russian: name.clone(),
                     english: name,
+                    synonyms: Vec::new(),
                 }
             })
             .collect();

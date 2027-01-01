@@ -4154,3 +4154,13 @@ sameFamilyReferenceCombinations сообщает Enum/maxMembers:21
 семейства сохраняют диапазон, заданный их профилем.
 
 API 1.159: при `spreadsheetCopyRange` доступны `metadata/spreadsheetCopyRangePreview` и `metadata/spreadsheetCopyRangeApply`. Запрос `copy` содержит `source: {row,column,endRow,endColumn}` и `destination: {row,column}` с общим снимком макета; ответ возвращает `cells` с `sourceRow/sourceColumn/row/column` и новые `merges`. Запись атомарна и участвует в истории редактирования в текущей IDE-сессии. Сжатые пустые ряды `indexTo` разделяются без создания перекрывающихся записей. Запись ограничена проверенным профилем собственного макета XML 2.20.
+
+API 1.160: capability `queryConstructor.fieldSynonyms=true` разрешает
+необязательный флаг `query/constructorCatalog.query.fieldSynonyms=true`.
+У собственных объявленных полей могут присутствовать `synonyms: [{language,content}]`
+(до 32 непустых текстов, язык до 64 байт, текст до 1024 байт; общий
+ограниченный бюджет дополнительных подписей — 1 МиБ JSON-оценки). При
+исчерпании бюджета технические поля остаются доступными.
+Технические имена `russian/english` и квалификаторы не меняются.
+У стандартных, синтетических и производных полей синонимы не выводятся
+без прямого источника. Без флага сохраняется прежний ответ каталога.

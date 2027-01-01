@@ -90,9 +90,13 @@ pub(super) fn fields(
     document: &Document<'_>,
     parsed: &ParsedDescriptor,
     owner: &ParsedObject,
-    requested: &str,
+    request: &super::QueryCatalogRequest,
     output: &mut BTreeMap<String, QueryFieldChoice>,
 ) -> Result<(), QuerySessionError> {
+    let requested = request
+        .table
+        .as_deref()
+        .ok_or(crate::project::query::QueryError::InvalidPosition)?;
     let (_, kind) = VirtualTable::resolve(requested)
         .ok_or(crate::project::query::QueryError::InvalidPosition)?;
     let node = fields::object_node(document, owner)?;
@@ -105,7 +109,14 @@ pub(super) fn fields(
             | VirtualTable::ScheduleData
             | VirtualTable::Base
     ) {
-        fields::append(document, parsed, owner, table.category, output)?;
+        fields::append(
+            document,
+            parsed,
+            owner,
+            table.category,
+            request.field_synonyms,
+            output,
+        )?;
     }
     let context = columns::Context {
         sources,

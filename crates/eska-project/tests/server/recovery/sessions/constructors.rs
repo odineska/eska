@@ -142,6 +142,103 @@ fn catalog_table_lookup_keeps_exact_root_kind_and_dotted_suffixes() {
     client.finish();
 }
 
+/// Declared synonyms are optional, localized, and do not become query identifiers.
+#[test]
+fn catalog_field_synonyms_are_opt_in_and_keep_qualified_identity() {
+    let (_directory, root, private) = source_fixture();
+    let src = root.join("src");
+    let config = src.join("Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config)
+            .unwrap()
+            .replace("</ChildObjects>", "<Catalog>Items</Catalog></ChildObjects>"),
+    )
+    .unwrap();
+    fs::create_dir_all(src.join("Catalogs")).unwrap();
+    fs::write(src.join("Catalogs/Items.xml"), r#"<MetaDataObject xmlns="http://v8.1c.ru/8.3/MDClasses" xmlns:v8="http://v8.1c.ru/8.1/data/core"><Catalog uuid="33333333-3333-3333-3333-333333333333"><Properties><Name>Items</Name></Properties><ChildObjects>
+      <Attribute uuid="44444444-4444-4444-4444-444444444444"><Properties><Name>GrossWeight</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Фактический вес</v8:content></v8:item><v8:item><v8:lang>en</v8:lang><v8:content>Gross mass</v8:content></v8:item></Synonym></Properties></Attribute>
+      <Attribute uuid="55555555-5555-5555-5555-555555555555"><Properties><Name>NetWeight</Name><Synonym><v8:item><v8:lang>ru</v8:lang><v8:content>Фактический вес</v8:content></v8:item></Synonym></Properties></Attribute>
+      <Attribute uuid="66666666-6666-6666-6666-666666666666"><Properties><Name>NoLabel</Name></Properties></Attribute>
+    </ChildObjects></Catalog></MetaDataObject>"#).unwrap();
+    let qualifier = "ДлинныйПсевдонимТоваров";
+    let mut legacy = None;
+    for minor in [159, 160] {
+        let mut client = Client::new(&root, "en-US");
+        let binding = source_connect_version(
+            &mut client,
+            &root,
+            &private.join(minor.to_string()),
+            "en-US",
+            minor,
+        );
+        let state = open_source(&mut client, &binding, XML, false);
+        let opened = client.request(
+            "query/constructorOpen",
+            &source_args(
+                &binding,
+                json!({"querySessionId":state["querySessionId"],"revision":state["revision"]}),
+            ),
+        );
+        let normal = client.request(
+            "query/constructorCatalog",
+            &constructor_args(
+                &binding,
+                &opened,
+                json!({"query":{"table":"Catalog.Items","qualifier":qualifier}}),
+            ),
+        )["catalog"]["fields"]
+            .clone();
+        assert!(
+            normal
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|f| f.get("synonyms").is_none())
+        );
+        if minor == 159 {
+            legacy = Some(normal);
+            assert!(client.response("query/constructorCatalog", &constructor_args(&binding, &opened, json!({"query":{"table":"Catalog.Items","qualifier":qualifier,"fieldSynonyms":true}}))).get("error").is_some());
+        } else {
+            assert_eq!(Some(normal.clone()), legacy);
+            let with = client.request("query/constructorCatalog", &constructor_args(&binding, &opened, json!({"query":{"table":"Catalog.Items","qualifier":qualifier,"fieldSynonyms":true}})))["catalog"]["fields"].clone();
+            let field_name = |name: &str| format!("{qualifier}.{name}");
+            let fields = with.as_array().unwrap();
+            let gross = fields
+                .iter()
+                .find(|f| f["english"] == field_name("GrossWeight"))
+                .unwrap();
+            let net = fields
+                .iter()
+                .find(|f| f["english"] == field_name("NetWeight"))
+                .unwrap();
+            let no_label = fields
+                .iter()
+                .find(|f| f["english"] == field_name("NoLabel"))
+                .unwrap();
+            assert_eq!(
+                gross["synonyms"],
+                json!([{"language":"ru","content":"Фактический вес"},{"language":"en","content":"Gross mass"}])
+            );
+            assert_eq!(
+                net["synonyms"],
+                json!([{"language":"ru","content":"Фактический вес"}])
+            );
+            assert!(no_label.get("synonyms").is_none());
+            let stripped = fields
+                .iter()
+                .cloned()
+                .map(|mut f| {
+                    f.as_object_mut().unwrap().remove("synonyms");
+                    f
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(json!(stripped), normal);
+        }
+        client.finish();
+    }
+}
+
 /// Total sections and result projections share the same private draft and negotiated compatibility boundary.
 #[test]
 fn totals_rpc_is_localized_private_and_unavailable_to_older_clients() {
