@@ -175,29 +175,51 @@ fn collect(
     request: &QueryCatalogRequest,
     choices: &mut CatalogContents,
 ) -> Result<(), QuerySessionError> {
+    if let Some(requested) = request.table.as_deref() {
+        let Some((prefix, _)) = requested.split_once('.') else {
+            return Ok(());
+        };
+        let Some((kind, russian, english, selected_prefix)) = MetadataKind::ALL
+            .iter()
+            .copied()
+            .filter_map(|kind| prefixes(kind).map(|(russian, english)| (kind, russian, english)))
+            .find_map(|(kind, russian, english)| {
+                if same_name(prefix, russian) {
+                    Some((kind, russian, english, russian))
+                } else if same_name(prefix, english) {
+                    Some((kind, russian, english, english))
+                } else {
+                    None
+                }
+            })
+        else {
+            return Ok(());
+        };
+        let requested = requested.to_lowercase();
+        for name in sources.roots_of_kind(kind).into_values() {
+            // Fold the complete path, not individual characters, to retain Unicode case semantics.
+            // A dotted suffix may name a tabular section or a virtual table, never a prefix collision.
+            let full = format!("{selected_prefix}.{name}").to_lowercase();
+            if requested == full
+                || requested
+                    .strip_prefix(&full)
+                    .is_some_and(|suffix| suffix.starts_with('.'))
+            {
+                let table = choice(kind, name, russian, english);
+                collect_fields(sources, &table, request, choices)?;
+            }
+        }
+        return Ok(());
+    }
     for ((kind, _), name) in sources.roots() {
         let Some((russian, english)) = prefixes(kind) else {
             continue;
         };
         let table = choice(kind, name, russian, english);
-        if let Some(requested) = request.table.as_deref() {
-            let matches = [table.russian.as_str(), table.english.as_str()]
-                .iter()
-                .any(|name| {
-                    same_name(requested, name)
-                        || requested
-                            .to_lowercase()
-                            .starts_with(&format!("{}.", name.to_lowercase()))
-                });
-            if matches {
-                collect_fields(sources, &table, request, choices)?;
-            }
-        } else {
-            choices
-                .tables
-                .entry(table.english.to_lowercase())
-                .or_insert(table);
-        }
+        choices
+            .tables
+            .entry(table.english.to_lowercase())
+            .or_insert(table);
     }
     Ok(())
 }

@@ -84,6 +84,64 @@ fn catalog_rpc_composes_base_and_extension_schemas_independently_of_locale() {
     );
 }
 
+/// The targeted root-kind path preserves case-folded bilingual lookup, boundaries and nested descriptors.
+#[test]
+fn catalog_table_lookup_keeps_exact_root_kind_and_dotted_suffixes() {
+    let (_directory, root, private) = source_fixture();
+    let src = root.join("src");
+    let config = src.join("Configuration.xml");
+    fs::write(
+        &config,
+        fs::read_to_string(&config).unwrap().replace(
+            "</ChildObjects>",
+            "<Catalog>Item</Catalog><Catalog>Items</Catalog><Document>Items</Document></ChildObjects>",
+        ),
+    ).unwrap();
+    fs::create_dir_all(src.join("Catalogs")).unwrap();
+    fs::create_dir_all(src.join("Documents")).unwrap();
+    fs::write(src.join("Catalogs/Item.xml"), "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses'><Catalog uuid='33333333-3333-3333-3333-333333333333'><Properties><Name>Item</Name></Properties><ChildObjects><Attribute uuid='44444444-4444-4444-4444-444444444444'><Properties><Name>OtherMarker</Name></Properties></Attribute></ChildObjects></Catalog></MetaDataObject>").unwrap();
+    fs::write(src.join("Catalogs/Items.xml"), "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses'><Catalog uuid='55555555-5555-5555-5555-555555555555'><Properties><Name>Items</Name></Properties><ChildObjects><Attribute uuid='66666666-6666-6666-6666-666666666666'><Properties><Name>CatalogMarker</Name></Properties></Attribute><TabularSection uuid='77777777-7777-7777-7777-777777777777'><Properties><Name>Rows</Name></Properties><ChildObjects><Attribute uuid='88888888-8888-8888-8888-888888888888'><Properties><Name>Quantity</Name></Properties></Attribute></ChildObjects></TabularSection></ChildObjects></Catalog></MetaDataObject>").unwrap();
+    fs::write(src.join("Documents/Items.xml"), "<MetaDataObject xmlns='http://v8.1c.ru/8.3/MDClasses'><Document uuid='99999999-9999-9999-9999-999999999999'><Properties><Name>Items</Name></Properties><ChildObjects><Attribute uuid='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'><Properties><Name>DocumentMarker</Name></Properties></Attribute></ChildObjects></Document></MetaDataObject>").unwrap();
+    let mut client = Client::new(&root, "en-US");
+    let binding = source_connect_version(&mut client, &root, &private, "en-US", 32);
+    let state = open_source(&mut client, &binding, XML, false);
+    let opened = client.request(
+        "query/constructorOpen",
+        &source_args(
+            &binding,
+            json!({"querySessionId":state["querySessionId"],"revision":state["revision"]}),
+        ),
+    );
+    let mut catalog = |table: &str| {
+        client.request(
+            "query/constructorCatalog",
+            &constructor_args(
+                &binding,
+                &opened,
+                json!({"query":{"table":table,"virtualTables":true}}),
+            ),
+        )["catalog"]
+            .clone()
+    };
+    let item = catalog("Catalog.Items");
+    assert_eq!(item, catalog("сПравочник.iTeMs"));
+    let has = |page: &Value, value: &str| {
+        page["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|field| field["english"] == value)
+    };
+    assert!(has(&item, "CatalogMarker"));
+    assert!(!has(&item, "OtherMarker") && !has(&item, "DocumentMarker"));
+    assert!(has(&catalog("Document.Items"), "DocumentMarker"));
+    assert!(has(&catalog("Catalog.Items.Rows"), "Quantity"));
+    let missing = catalog("Catalog.ItemsExtra");
+    assert_eq!(missing["found"], false);
+    assert_eq!(missing["fields"], json!([]));
+    client.finish();
+}
+
 /// Total sections and result projections share the same private draft and negotiated compatibility boundary.
 #[test]
 fn totals_rpc_is_localized_private_and_unavailable_to_older_clients() {

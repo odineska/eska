@@ -6,6 +6,7 @@ use quick_xml::events::Event;
 use roxmltree::{Document, Node};
 
 use super::{ProjectSession, QuerySessionError, WorkspaceError, workspace_error};
+use crate::project::metadata_workspace::ObjectSummary;
 use crate::{
     application::AnalysisContext,
     project::{
@@ -70,10 +71,24 @@ impl<'a> Sources<'a> {
                 .project()
                 .objects
                 .values()
-                .filter(|o| o.parent.is_none())
+                .filter(|o| o.parent.is_none() && super::prefixes(o.kind).is_some())
             {
                 roots
                     .entry((object.kind, object.name.to_lowercase()))
+                    .or_insert(object.name.as_str());
+            }
+        }
+        roots
+    }
+
+    /// A table-qualified lookup needs only roots of its one metadata kind.
+    /// Preserve source precedence and the existing Unicode-folded ordering.
+    pub(super) fn roots_of_kind(&self, kind: MetadataKind) -> BTreeMap<String, &str> {
+        let mut roots = BTreeMap::new();
+        for source in &self.sources {
+            for object in kind_roots(source.project(), kind) {
+                roots
+                    .entry(object.name.to_lowercase())
                     .or_insert(object.name.as_str());
             }
         }
@@ -87,14 +102,15 @@ impl<'a> Sources<'a> {
         kind: MetadataKind,
         reference: &str,
     ) -> Result<Option<String>, QuerySessionError> {
-        let name = reference.rsplit('.').next().unwrap_or(reference);
+        let name = reference
+            .rsplit('.')
+            .next()
+            .unwrap_or(reference)
+            .to_lowercase();
         let mut effective: Option<Object> = None;
         for source in &self.sources {
             let project = source.project();
-            let Some(object) = project
-                .objects
-                .values()
-                .find(|o| o.parent.is_none() && o.kind == kind && super::same_name(&o.name, name))
+            let Some(object) = kind_roots(project, kind).find(|o| o.name.to_lowercase() == name)
             else {
                 continue;
             };
@@ -124,6 +140,20 @@ impl<'a> Sources<'a> {
             })
             .transpose()
     }
+}
+
+/// `ObjectId` orders complete root-kind prefixes together; descendants are excluded.
+fn kind_roots(
+    project: &ProjectSession,
+    kind: MetadataKind,
+) -> impl Iterator<Item = &ObjectSummary> {
+    let prefix = ObjectId::from_parts(None, kind.as_str(), "");
+    project
+        .objects
+        .range(prefix.clone()..)
+        .take_while(move |(id, _)| id.as_str().starts_with(prefix.as_str()))
+        .map(|(_, object)| object)
+        .filter(move |object| object.parent.is_none() && object.kind == kind)
 }
 
 /// Validate each declared descriptor before composing it; missing declarations stay distinct from broken files.
