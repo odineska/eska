@@ -461,18 +461,52 @@ impl QuerySession {
     ) -> Result<(), QuerySessionError> {
         self.check_revision(expected)?;
         self.check_constructor_idle()?;
+        self.check_formatting_access(user_read_only)?;
+        // Recovery stores editor LF text; a native view may use CRLF without changing its acknowledged draft.
+        if self.draft.as_ref() != native_draft.replace("\r\n", "\n").replace('\r', "\n") {
+            return Err(QuerySessionError::StaleDraft);
+        }
+        self.check_formatting_source(project)
+    }
+
+    /// Authorize formatting of one exact private constructor revision without changing its owner or draft.
+    ///
+    /// # Errors
+    /// Rejects stale or foreign tokens, paused sessions, changed sources, and read-only owners.
+    pub fn check_constructor_formatting(
+        &self,
+        project: &mut ProjectSession,
+        token: u64,
+        expected: u64,
+        user_read_only: bool,
+    ) -> Result<&str, QuerySessionError> {
+        let constructor = self.constructor(token)?;
+        if constructor.revision() != expected {
+            return Err(QuerySessionError::Constructor(
+                query::constructor::Error::StaleRevision,
+            ));
+        }
+        self.check_formatting_access(user_read_only)?;
+        self.check_formatting_source(project)?;
+        Ok(constructor.text())
+    }
+
+    const fn check_formatting_access(&self, user_read_only: bool) -> Result<(), QuerySessionError> {
         match self.phase {
             Phase::Ready => (),
             Phase::Applying(_) | Phase::Recovering(_) => return Err(QuerySessionError::ApplyBusy),
             _ => return Err(QuerySessionError::ResumeRequired),
         }
-        if !self.draft_writable() || user_read_only {
+        if !self.document.writable || self.restrictions.user_read_only || user_read_only {
             return Err(QuerySessionError::UserReadOnly);
         }
-        // Recovery stores editor LF text; a native view may use CRLF without changing its acknowledged draft.
-        if self.draft.as_ref() != native_draft.replace("\r\n", "\n").replace('\r', "\n") {
-            return Err(QuerySessionError::StaleDraft);
-        }
+        Ok(())
+    }
+
+    fn check_formatting_source(
+        &self,
+        project: &mut ProjectSession,
+    ) -> Result<(), QuerySessionError> {
         self.check_project(project)?;
         self.check_context(project, self.application.as_deref())?;
         let refreshed;

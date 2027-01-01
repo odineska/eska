@@ -436,7 +436,7 @@ impl Server {
             result["capabilities"]["queryProjections"] = super::query::projection_capability();
         }
         if self.client_minor >= 33 {
-            result["capabilities"]["formatting"] = super::formatting::capability();
+            result["capabilities"]["formatting"] = super::formatting::capability(self.client_minor);
         }
         if self.client_minor >= 35 {
             result["capabilities"]["workspaceActivity"] =

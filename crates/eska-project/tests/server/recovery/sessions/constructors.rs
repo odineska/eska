@@ -971,3 +971,132 @@ fn parameter_navigation_is_negotiated_read_only_and_revision_bound() {
         );
     }
 }
+
+#[test]
+fn constructor_formatting_plan_reads_only_its_private_revision() {
+    let (_directory, root, private) = source_fixture();
+    let manifest = root.join("eska.toml");
+    fs::write(
+        &manifest,
+        format!(
+            "{}\n[format]\nexclude = [\"**/Form.xml\"]\n",
+            fs::read_to_string(&manifest).unwrap()
+        ),
+    )
+    .unwrap();
+    let mut client = Client::new(&root, "en-US");
+    let binding = source_connect_version(&mut client, &root, &private, "en-US", 162);
+    let state = open_source(&mut client, &binding, XML, false);
+    let opened = client.request(
+        "query/constructorOpen",
+        &source_args(
+            &binding,
+            json!({"querySessionId":state["querySessionId"],"revision":state["revision"]}),
+        ),
+    );
+    let changed = client.request("query/constructorAction", &constructor_args(&binding, &opened,
+        json!({"action":{"kind":"setText","text":"SELECT 2 AS LongAlias","editorNormalized":true}})));
+    let request = constructor_args(
+        &binding,
+        &changed,
+        json!({
+            "revision":changed["constructor"]["revision"],
+            "version":changed["constructor"]["revision"],
+            "userReadOnly":false,
+        }),
+    );
+    let plan = client.request("format/constructorQuery", &request);
+    assert_eq!(plan["effective"]["excluded"], true);
+    assert_eq!(
+        plan["plan"]["source_sha256"],
+        eska_project_core::formatting::protocol::source_sha256("SELECT 2 AS LongAlias")
+    );
+    assert_eq!(plan["plan"]["edits"], json!([]));
+    let model = client.request(
+        "query/constructorModel",
+        &constructor_args(&binding, &changed, json!({})),
+    );
+    assert_eq!(model["constructor"], changed["constructor"]);
+    let mut outdated_request = request.clone();
+    outdated_request["revision"] = opened["constructor"]["revision"].clone();
+    assert!(client.response("format/constructorQuery", &outdated_request)["error"].is_object());
+    let mut supplied = request.clone();
+    supplied["text"] = json!("SELECT 99");
+    assert!(client.response("format/constructorQuery", &supplied)["error"].is_object());
+    let mut read_only = request.clone();
+    read_only["userReadOnly"] = json!(true);
+    assert!(client.response("format/constructorQuery", &read_only)["error"].is_object());
+    assert!(client.response("format/query", &request)["error"].is_object());
+    client.request(
+        "query/constructorCancel",
+        &constructor_args(&binding, &changed, json!({})),
+    );
+    assert!(client.response("format/constructorQuery", &request)["error"].is_object());
+    assert_eq!(
+        fs::read_to_string(root.join("src").join(SOURCE)).unwrap(),
+        XML
+    );
+    client.finish();
+}
+
+#[test]
+fn constructor_formatting_is_negotiated_and_refuses_external_owner_changes() {
+    let (_directory, root, private) = source_fixture();
+    let manifest = root.join("eska.toml");
+    fs::write(
+        &manifest,
+        format!(
+            "{}\n[format]\nexclude = [\"**/Form.xml\"]\n",
+            fs::read_to_string(&manifest).unwrap()
+        ),
+    )
+    .unwrap();
+    for minor in [161, 162] {
+        let mut client = Client::new(&root, "en-US");
+        let mut binding = source_connect_version(
+            &mut client,
+            &root,
+            &private.join(minor.to_string()),
+            "en-US",
+            minor,
+        );
+        let state = open_source(&mut client, &binding, XML, false);
+        let opened = client.request(
+            "query/constructorOpen",
+            &source_args(
+                &binding,
+                json!({"querySessionId":state["querySessionId"],"revision":state["revision"]}),
+            ),
+        );
+        let request = constructor_args(
+            &binding,
+            &opened,
+            json!({"revision":opened["constructor"]["revision"],"version":opened["constructor"]["revision"],"userReadOnly":false}),
+        );
+        if minor == 161 {
+            assert!(client.response("format/constructorQuery", &request)["error"].is_object());
+        } else {
+            assert_eq!(
+                client.request("format/constructorQuery", &request)["effective"]["excluded"],
+                true
+            );
+            let path = root.join("src").join(SOURCE);
+            let external = XML.replace("<other>keep</other>", "<other>external</other>");
+            fs::write(&path, &external).unwrap();
+            let refreshed = client.request(
+                "metadata/refresh",
+                &source_args(&binding, json!({"node":binding["node"]})),
+            );
+            binding["generation"] = refreshed["generation"].clone();
+            let outdated_request = constructor_args(
+                &binding,
+                &opened,
+                json!({"revision":opened["constructor"]["revision"],"version":opened["constructor"]["revision"],"userReadOnly":false}),
+            );
+            let rejected = client.response("format/constructorQuery", &outdated_request);
+            assert_eq!(rejected["error"]["data"]["details"]["reason"], "conflict");
+            assert_eq!(fs::read_to_string(path).unwrap(), external);
+        }
+        client.finish();
+    }
+}

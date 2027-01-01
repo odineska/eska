@@ -27,6 +27,29 @@ struct Input {
     formatter: Option<params::Path>,
 }
 
+impl Input {
+    fn validate(&self, method: &str, minor: u32) -> Result<(), Value> {
+        if method == "format/constructorQuery" {
+            if minor < 162 {
+                return Err(error(-32601));
+            }
+            if self.text.is_some() || self.buffer_id.is_some() || self.range.is_some() {
+                return Err(error(-32602));
+            }
+        }
+        if params::counter(&self.version)? == 0 {
+            return Err(error(-32602));
+        }
+        if self.user_read_only {
+            return Err(formatting::failure(Error::new(
+                "source_read_only",
+                "document",
+            )));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Deserialize)]
 struct Document {
     source: params::Path,
@@ -37,6 +60,7 @@ struct Document {
 struct Draft {
     query_session_id: String,
     revision: String,
+    constructor_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -80,14 +104,9 @@ impl Server {
         }
         params::optional_fields(args, &["text", "bufferId", "range", "formatter"])?;
         let input: Input = params::decode(args)?;
-        if params::counter(&input.version)? == 0 {
-            return Err(error(-32602));
-        }
-        if input.user_read_only {
-            return Err(formatting::failure(Error::new(
-                "source_read_only",
-                "document",
-            )));
+        input.validate(method, self.client_minor)?;
+        if method == "format/constructorQuery" {
+            return self.format_query(args, &input, None, cancelled, closed);
         }
         let text = self
             .queries
@@ -95,7 +114,7 @@ impl Server {
             .ok_or_else(|| error(-32602))?
             .to_owned();
         if method == "format/query" {
-            return self.format_query(args, &input, text, cancelled, closed);
+            return self.format_query(args, &input, Some(text), cancelled, closed);
         }
         let document: Document = params::decode(args)?;
         let source = document.source.native()?;
@@ -167,7 +186,7 @@ impl Server {
         &mut self,
         args: &Value,
         input: &Input,
-        text: String,
+        text: Option<String>,
         cancelled: &AtomicBool,
         closed: &AtomicBool,
     ) -> Result<Value, Value> {
@@ -203,10 +222,26 @@ impl Server {
             .filter(|entry| entry.key.same_owner(&key))
             .ok_or_else(|| super::failure("unknown_query_session"))?;
         let revision = params::counter(&draft.revision)?;
-        entry
-            .core
-            .check_draft_formatting(project, revision, &text, input.user_read_only)
-            .map_err(session_error)?;
+        let token = draft
+            .constructor_id
+            .as_deref()
+            .map(params::counter)
+            .transpose()?;
+        let text = match (text, token) {
+            (Some(text), None) => {
+                entry
+                    .core
+                    .check_draft_formatting(project, revision, &text, input.user_read_only)
+                    .map_err(session_error)?;
+                text
+            }
+            (None, Some(token)) => entry
+                .core
+                .check_constructor_formatting(project, token, revision, input.user_read_only)
+                .map_err(session_error)?
+                .to_owned(),
+            _ => return Err(error(-32602)),
+        };
         protection::check_query_owner(project, entry.core.document(), entry.core.identity())
             .map_err(formatting::failure)?;
         let path = project
@@ -217,15 +252,23 @@ impl Server {
             Context::open(project.project().root(), &[], false).map_err(formatting::failure)?;
         let request = request(&context, &path, Language::Sdbl, text, input.range)?;
         let result = execute(&context, request, input, cancelled, closed)?;
-        entry
-            .core
-            .check_draft_formatting(
-                project,
-                revision,
-                &result.request.text,
-                input.user_read_only,
-            )
-            .map_err(session_error)?;
+        if let Some(token) = token {
+            let current = entry
+                .core
+                .check_constructor_formatting(project, token, revision, input.user_read_only)
+                .map_err(session_error)?;
+            check_constructor_output(current, &result)?;
+        } else {
+            entry
+                .core
+                .check_draft_formatting(
+                    project,
+                    revision,
+                    &result.request.text,
+                    input.user_read_only,
+                )
+                .map_err(session_error)?;
+        }
         protection::check_query_owner(project, entry.core.document(), entry.core.identity())
             .map_err(formatting::failure)?;
         context.check_current().map_err(formatting::failure)?;
@@ -236,6 +279,27 @@ impl Server {
             result.version.as_deref(),
         ))
     }
+}
+
+/// Revalidate the exact result and preserve all significant query tokens before returning a plan.
+fn check_constructor_output(current: &str, result: &Formatted) -> Result<(), Value> {
+    if current != result.request.text {
+        return Err(super::failure("stale_draft"));
+    }
+    if !result.response.edits.is_empty() {
+        let mut output = String::with_capacity(current.len());
+        let mut start = 0;
+        for edit in &result.response.edits {
+            output.push_str(&current[start..edit.range.start]);
+            output.push_str(&edit.text);
+            start = edit.range.end;
+        }
+        output.push_str(&current[start..]);
+        eska_project_core::project::query::check_format_tokens(current, &output).map_err(|_| {
+            formatting::failure(Error::new("component_response_invalid", "query_tokens"))
+        })?;
+    }
+    Ok(())
 }
 
 /// Native buffers may be dirty; the disk fingerprint detects independent external source replacement.

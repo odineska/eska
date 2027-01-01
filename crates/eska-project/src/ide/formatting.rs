@@ -21,8 +21,12 @@ struct Failure {
 }
 
 /// Additive capability does not imply an installed formatter or an analyzer requirement.
-pub(super) fn capability() -> Value {
-    json!({"schemaVersion":1,"component":"eska-fmt","protocolVersion":1,"planOnly":true,"writesOwner":false,"languages":["bsl","sdbl"],"settingsPreview":true,"document":true,"range":true,"queryDraft":true,"formatOnSave":"opt_in","maxTextBytes":4*1024*1024,"maxInlineBytes":128*1024})
+pub(super) fn capability(minor: u32) -> Value {
+    let mut result = json!({"schemaVersion":1,"component":"eska-fmt","protocolVersion":1,"planOnly":true,"writesOwner":false,"languages":["bsl","sdbl"],"settingsPreview":true,"document":true,"range":true,"queryDraft":true,"formatOnSave":"opt_in","maxTextBytes":4*1024*1024,"maxInlineBytes":128*1024});
+    if minor >= 162 {
+        result["constructorDraft"] = json!(true);
+    }
+    result
 }
 
 /// Explicit machine entries are independent of metadata membership and analyzer availability.
@@ -32,6 +36,7 @@ pub(super) fn is_method(method: &str) -> bool {
         "format/document"
             | "format/settingsPreview"
             | "format/query"
+            | "format/constructorQuery"
             | "format/bufferBegin"
             | "format/bufferAppend"
             | "format/bufferClose"
